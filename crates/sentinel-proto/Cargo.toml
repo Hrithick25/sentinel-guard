@@ -1,0 +1,18 @@
+[package]
+name = "sentinel-proto"
+description = "MCP / JSON-RPC wire types and the canonical AgentEvent that every SENTINEL pipeline stage consumes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

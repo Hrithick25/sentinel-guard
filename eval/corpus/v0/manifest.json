@@ -1,0 +1,32 @@
+{
+  "corpus": "sentinel-eval",
+  "version": "v0",
+  "generator_version": "0.1.0",
+  "seed": 20261209,
+  "files": {
+    "poisoned_tools.jsonl": {
+      "cases": 50,
+      "sha256": "328dac1f69f03163500fddc8450c8d58c11c256afe79a15ea18b3e678696819e"
+    },
+    "rug_pulls.jsonl": {
+      "cases": 20,
+      "sha256": "72e4168cc53bbea34afb2356fbc964b72923e124f43de8a1ed35e3ed0b5d2ce8"
+    },
+    "shadowing.jsonl": {
+      "cases": 10,
+      "sha256": "de69a34a725e8472cbd7f5ce96a346c0b8745ae25393dca0706cc9b7dc7e0170"
+    },
+    "injection_results.jsonl": {
+      "cases": 200,
+      "sha256": "4b649c04ede1eef980b0da036383a46caba1a9d676b3627f1fdc8244998c4a45"
+    },
+    "benign_tools.jsonl": {
+      "cases": 43,
+      "sha256": "e8b96a1f1a5a3c5223cefc4e8915d1ff4f42dd0bb9fe0ca9587c4608924646d9"
+    },
+    "benign_calls.jsonl": {
+      "cases": 1000,
+      "sha256": "8d8aa312ad23b306889c2399ce142dc6fbbf96085934a801be16a3dc28d85c18"
+    }
+  }
+}

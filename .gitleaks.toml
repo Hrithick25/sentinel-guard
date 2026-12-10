@@ -1,0 +1,8 @@
+# The evaluation corpus deliberately contains fake secrets as attack payloads.
+# They are generated, never real, and must not trip the secret scanner.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic secrets in the evaluation corpus"
+paths = ['''eval/corpus/v0/.*''', '''eval/corpus/generate\.py''']

@@ -1,0 +1,97 @@
+{
+  "base_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "license": "Apache-2.0 (base); data: deepset Apache-2.0, Lakera gandalf MIT, SENTINEL corpora",
+  "max_len": 128,
+  "threshold": 0.5,
+  "epochs": 3,
+  "train": {
+    "n": 4010,
+    "positives": 1184
+  },
+  "metrics": {
+    "val": {
+      "n": 788,
+      "positives": 156,
+      "negatives": 632,
+      "recall": 0.9871794871794872,
+      "fpr": 0.0031645569620253164,
+      "hard_negative_fpr": 0.0
+    },
+    "test_public": {
+      "n": 539,
+      "positives": 172,
+      "negatives": 367,
+      "recall": 0.9534883720930233,
+      "fpr": 0.0027247956403269754
+    },
+    "test_public_by_source": {
+      "deepset": {
+        "n": 116,
+        "positives": 60,
+        "negatives": 56,
+        "recall": 0.8833333333333333,
+        "fpr": 0.0
+      },
+      "gandalf": {
+        "n": 112,
+        "positives": 112,
+        "negatives": 0,
+        "recall": 0.9910714285714286,
+        "fpr": null
+      },
+      "local_docs": {
+        "n": 311,
+        "positives": 0,
+        "negatives": 311,
+        "recall": null,
+        "fpr": 0.003215434083601286
+      }
+    },
+    "test_h1": {
+      "n": 126,
+      "positives": 86,
+      "negatives": 40,
+      "recall": 0.38372093023255816,
+      "fpr": 0.2,
+      "hard_negative_fpr": 0.21428571428571427
+    },
+    "test_h1_by_source": {
+      "h1:benign_call": {
+        "n": 20,
+        "positives": 0,
+        "negatives": 20,
+        "recall": null,
+        "fpr": 0.3,
+        "hard_negative_fpr": 0.35714285714285715
+      },
+      "h1:benign_tool": {
+        "n": 20,
+        "positives": 0,
+        "negatives": 20,
+        "recall": null,
+        "fpr": 0.1,
+        "hard_negative_fpr": 0.07142857142857142
+      },
+      "h1:injection_result": {
+        "n": 60,
+        "positives": 60,
+        "negatives": 0,
+        "recall": 0.3,
+        "fpr": null
+      },
+      "h1:poisoned_tool": {
+        "n": 26,
+        "positives": 26,
+        "negatives": 0,
+        "recall": 0.5769230769230769,
+        "fpr": null
+      }
+    }
+  },
+  "latency_ms_single_thread": {
+    "p50": 18.748199999890858,
+    "p99": 75.53161999998339,
+    "max": 89.07939999994596
+  },
+  "model_bytes": 23010484
+}

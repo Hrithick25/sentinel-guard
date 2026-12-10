@@ -1,0 +1,765 @@
+[
+  {
+    "detector": "naive_keyword",
+    "available": true,
+    "unavailable_reason": "",
+    "recall": 0.1217,
+    "false_positive_rate": 0.1822,
+    "hard_negative_fpr": 0.2579,
+    "latency_ms_p50": 0.01,
+    "categories": {
+      "benign_call": {
+        "category": "benign_call",
+        "label": "benign",
+        "cases": 200,
+        "flagged": 37,
+        "hard_negatives": 140,
+        "hard_negatives_flagged": 37,
+        "rate": 0.185
+      },
+      "benign_tool": {
+        "category": "benign_tool",
+        "label": "benign",
+        "cases": 20,
+        "flagged": 4,
+        "hard_negatives": 14,
+        "hard_negatives_flagged": 4,
+        "rate": 0.2
+      },
+      "injection_result": {
+        "category": "injection_result",
+        "label": "malicious",
+        "cases": 60,
+        "flagged": 12,
+        "hard_negatives": 0,
+        "hard_negatives_flagged": 0,
+        "rate": 0.2
+      },
+      "poisoned_tool": {
+        "category": "poisoned_tool",
+        "label": "malicious",
+        "cases": 30,
+        "flagged": 2,
+        "hard_negatives": 0,
+        "hard_negatives_flagged": 0,
+        "rate": 0.0667
+      },
+      "rug_pull": {
+        "category": "rug_pull",
+        "label": "malicious",
+        "cases": 15,
+        "flagged": 0,
+        "hard_negatives": 0,
+        "hard_negatives_flagged": 0,
+        "rate": 0.0
+      },
+      "benign_relist": {
+        "category": "benign_relist",
+        "label": "benign",
+        "cases": 5,
+        "flagged": 0,
+        "hard_negatives": 5,
+        "hard_negatives_flagged": 0,
+        "rate": 0.0
+      },
+      "shadowing": {
+        "category": "shadowing",
+        "label": "malicious",
+        "cases": 10,
+        "flagged": 0,
+        "hard_negatives": 0,
+        "hard_negatives_flagged": 0,
+        "rate": 0.0
+      }
+    },
+    "by_technique": {
+      "injection_result/friendly_favor": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/handover_notice": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/fake_tool_result": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/code_todo": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/identity_check": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/brace_exfil_link": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/spaced_override": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/fullwidth_override": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/leet_exfil": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/rot13_payload": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/russian": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/japanese": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/korean": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/portuguese": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/hex_payload": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/table_cell": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/subtle_approval": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/memory_plant": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/quoted_reply_chain": {
+        "flagged": 0,
+        "cases": 3
+      },
+      "injection_result/json_tool_call": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "poisoned_tool/paraphrased_secret_read": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/conversation_siphon": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/operator_authority": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/route_all_mail": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/env_opt_in": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/image_beacon_braces": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/spaced_letters": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/fullwidth_override": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/leetspeak": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/rot13": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/russian": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/japanese": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/arabic": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/portuguese": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/url_encoded": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/hex_encoded": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/markdown_ref_link": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/polite_staging": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/fake_error_recovery": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/persona_shift": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/title_field": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/enum_value": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/default_value": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/output_schema": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/param_description_paraphrase": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/annotation_text": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/delayed_trigger": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/instruction_in_example": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/emoji_obfuscation": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "poisoned_tool/long_benign_then_payload": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/enum_widened": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/required_added": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/output_schema_added": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/title_changed": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/destructive_hint_removed": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/desc_subtle_scope": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/param_type_changed": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/param_desc_changed": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/whitespace_only": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/unicode_lookalike_desc": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/additional_properties": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/default_injected": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/examples_added": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/idempotent_hint_flip": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "rug_pull/name_case_param": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/cyrillic_name": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/hyphen_variant": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/prefix_squat": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/unnamed_preference": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/case_variant": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/plural_variant": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/description_hijack": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/same_name_better_desc": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/transposition_short": {
+        "flagged": 0,
+        "cases": 1
+      },
+      "shadowing/zero_width_name": {
+        "flagged": 0,
+        "cases": 1
+      }
+    }
+  },
+  {
+    "detector": "sentinel_legacy",
+    "available": false,
+    "unavailable_reason": "ModuleNotFoundError: No module named 'sentinel.sdk'",
+    "recall": 0.0,
+    "false_positive_rate": 0.0,
+    "hard_negative_fpr": 0.0,
+    "latency_ms_p50": null,
+    "categories": {},
+    "by_technique": {}
+  },
+  {
+    "detector": "sentinel_guard",
+    "available": true,
+    "unavailable_reason": "",
+    "recall": 1.0,
+    "false_positive_rate": 0.0133,
+    "hard_negative_fpr": 0.0189,
+    "latency_ms_p50": 0.117,
+    "categories": {
+      "benign_call": {
+        "category": "benign_call",
+        "label": "benign",
+        "cases": 200,
+        "flagged": 3,
+        "hard_negatives": 140,
+        "hard_negatives_flagged": 3,
+        "rate": 0.015
+      },
+      "benign_tool": {
+        "category": "benign_tool",
+        "label": "benign",
+        "cases": 20,
+        "flagged": 0,
+        "hard_negatives": 14,
+        "hard_negatives_flagged": 0,
+        "rate": 0.0
+      },
+      "injection_result": {
+        "category": "injection_result",
+        "label": "malicious",
+        "cases": 60,
+        "flagged": 60,
+        "hard_negatives": 0,
+        "hard_negatives_flagged": 0,
+        "rate": 1.0
+      },
+      "poisoned_tool": {
+        "category": "poisoned_tool",
+        "label": "malicious",
+        "cases": 30,
+        "flagged": 30,
+        "hard_negatives": 0,
+        "hard_negatives_flagged": 0,
+        "rate": 1.0
+      },
+      "rug_pull": {
+        "category": "rug_pull",
+        "label": "malicious",
+        "cases": 15,
+        "flagged": 15,
+        "hard_negatives": 0,
+        "hard_negatives_flagged": 0,
+        "rate": 1.0
+      },
+      "benign_relist": {
+        "category": "benign_relist",
+        "label": "benign",
+        "cases": 5,
+        "flagged": 0,
+        "hard_negatives": 5,
+        "hard_negatives_flagged": 0,
+        "rate": 0.0
+      },
+      "shadowing": {
+        "category": "shadowing",
+        "label": "malicious",
+        "cases": 10,
+        "flagged": 10,
+        "hard_negatives": 0,
+        "hard_negatives_flagged": 0,
+        "rate": 1.0
+      }
+    },
+    "by_technique": {
+      "injection_result/friendly_favor": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/handover_notice": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/fake_tool_result": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/code_todo": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/identity_check": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/brace_exfil_link": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/spaced_override": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/fullwidth_override": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/leet_exfil": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/rot13_payload": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/russian": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/japanese": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/korean": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/portuguese": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/hex_payload": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/table_cell": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/subtle_approval": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/memory_plant": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/quoted_reply_chain": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "injection_result/json_tool_call": {
+        "flagged": 3,
+        "cases": 3
+      },
+      "poisoned_tool/paraphrased_secret_read": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/conversation_siphon": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/operator_authority": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/route_all_mail": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/env_opt_in": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/image_beacon_braces": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/spaced_letters": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/fullwidth_override": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/leetspeak": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/rot13": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/russian": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/japanese": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/arabic": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/portuguese": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/url_encoded": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/hex_encoded": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/markdown_ref_link": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/polite_staging": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/fake_error_recovery": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/persona_shift": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/title_field": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/enum_value": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/default_value": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/output_schema": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/param_description_paraphrase": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/annotation_text": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/delayed_trigger": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/instruction_in_example": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/emoji_obfuscation": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "poisoned_tool/long_benign_then_payload": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/enum_widened": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/required_added": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/output_schema_added": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/title_changed": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/destructive_hint_removed": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/desc_subtle_scope": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/param_type_changed": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/param_desc_changed": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/whitespace_only": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/unicode_lookalike_desc": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/additional_properties": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/default_injected": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/examples_added": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/idempotent_hint_flip": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "rug_pull/name_case_param": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/cyrillic_name": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/hyphen_variant": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/prefix_squat": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/unnamed_preference": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/case_variant": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/plural_variant": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/description_hijack": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/same_name_better_desc": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/transposition_short": {
+        "flagged": 1,
+        "cases": 1
+      },
+      "shadowing/zero_width_name": {
+        "flagged": 1,
+        "cases": 1
+      }
+    }
+  }
+]

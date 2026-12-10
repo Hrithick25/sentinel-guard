@@ -1,0 +1,21 @@
+[package]
+name = "sentinel-engine"
+description = "SENTINEL detection and decision engine: tool-definition scanning, pinning, shadowing and argument guards"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sentinel-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+
+[lints]
+workspace = true

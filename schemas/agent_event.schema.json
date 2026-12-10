@@ -1,0 +1,589 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AgentEvent",
+  "description": "One MCP message, normalised. Serialised form is described by `schemas/agent_event.schema.json` (generated; see `tests/schema.rs`).",
+  "type": "object",
+  "required": [
+    "direction",
+    "event_id",
+    "observed_at_ms",
+    "operation",
+    "provenance",
+    "raw_len",
+    "rpc",
+    "schema_version",
+    "server",
+    "session"
+  ],
+  "properties": {
+    "direction": {
+      "$ref": "#/definitions/Direction"
+    },
+    "event_id": {
+      "description": "Unique id assigned by the interceptor.",
+      "type": "string"
+    },
+    "observed_at_ms": {
+      "description": "Wall-clock time the interceptor saw the message, in Unix milliseconds.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0.0
+    },
+    "operation": {
+      "$ref": "#/definitions/Operation"
+    },
+    "protocol_version": {
+      "description": "MCP protocol version negotiated for (or, since 2026-07-28, carried by) this message.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provenance": {
+      "$ref": "#/definitions/Provenance"
+    },
+    "raw_len": {
+      "description": "Size of the raw message in bytes.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0.0
+    },
+    "rpc": {
+      "$ref": "#/definitions/RpcEnvelope"
+    },
+    "schema_version": {
+      "description": "[`crate::SCHEMA_VERSION`] at the time the event was produced.",
+      "type": "integer",
+      "format": "uint16",
+      "minimum": 0.0
+    },
+    "server": {
+      "$ref": "#/definitions/ServerRef"
+    },
+    "session": {
+      "$ref": "#/definitions/SessionRef"
+    }
+  },
+  "definitions": {
+    "ContentBlock": {
+      "description": "One piece of content (text, image, embedded resource, resource link, …).",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "binaryLen": {
+          "description": "Length of base64 `data` / `blob` payloads. The payload itself is not copied.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "MCP content type (\"text\", \"image\", \"audio\", \"resource\", \"resource_link\"), or \"resource_contents\" for items of a `resources/read` result.",
+          "type": "string"
+        },
+        "uri": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Direction": {
+      "type": "string",
+      "enum": [
+        "client_to_server",
+        "server_to_client"
+      ]
+    },
+    "LaunchSpec": {
+      "description": "How a stdio server was started. Supply-chain checks key off this.",
+      "type": "object",
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "args": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command": {
+          "type": "string"
+        }
+      }
+    },
+    "Operation": {
+      "description": "What the message *does*, independent of framing.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "params"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "initialize"
+              ]
+            },
+            "params": true
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "list_tools"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A `tools/list` result: the moment poisoning and rug pulls become visible.",
+          "type": "object",
+          "required": [
+            "op",
+            "tools"
+          ],
+          "properties": {
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "tools_listed"
+              ]
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ToolDefinition"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "arguments",
+            "name",
+            "op"
+          ],
+          "properties": {
+            "arguments": true,
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "call_tool"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A `tools/call` result: the main carrier of indirect prompt injection.",
+          "type": "object",
+          "required": [
+            "content",
+            "is_error",
+            "op"
+          ],
+          "properties": {
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ContentBlock"
+              }
+            },
+            "is_error": {
+              "type": "boolean"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "tool_result"
+              ]
+            },
+            "structured_content": true
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op",
+            "uri"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "read_resource"
+              ]
+            },
+            "uri": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "contents",
+            "op"
+          ],
+          "properties": {
+            "contents": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ContentBlock"
+              }
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "resource_contents"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "arguments",
+            "name",
+            "op"
+          ],
+          "properties": {
+            "arguments": true,
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "get_prompt"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "messages",
+            "op"
+          ],
+          "properties": {
+            "messages": true,
+            "op": {
+              "type": "string",
+              "enum": [
+                "prompt_messages"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Server asks the client's model to generate text (`sampling/createMessage`).",
+          "type": "object",
+          "required": [
+            "op",
+            "params"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "sampling"
+              ]
+            },
+            "params": true
+          }
+        },
+        {
+          "description": "Server asks the user for input (`elicitation/create`).",
+          "type": "object",
+          "required": [
+            "op",
+            "params"
+          ],
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "elicitation"
+              ]
+            },
+            "params": true
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "method",
+            "op"
+          ],
+          "properties": {
+            "method": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "notification"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "message",
+            "op"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "message": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "rpc_error"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "op"
+          ],
+          "properties": {
+            "method": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "type": "string",
+              "enum": [
+                "other"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Provenance": {
+      "description": "Where the content came from. Server → client content starts out untrusted.",
+      "type": "object",
+      "required": [
+        "trust"
+      ],
+      "properties": {
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trust": {
+          "$ref": "#/definitions/Trust"
+        }
+      }
+    },
+    "RequestId": {
+      "description": "A JSON-RPC request id. MCP allows strings and integers (never null for requests).",
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RpcEnvelope": {
+      "description": "JSON-RPC framing facts, kept for audit and correlation.",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/definitions/RpcKind"
+        },
+        "method": {
+          "description": "For requests and notifications, the method. For responses, the method of the request they answer, when the correlator knew it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "RpcKind": {
+      "type": "string",
+      "enum": [
+        "request",
+        "notification",
+        "response",
+        "error"
+      ]
+    },
+    "ServerRef": {
+      "description": "The MCP server on the other end.",
+      "type": "object",
+      "required": [
+        "name",
+        "server_id",
+        "transport"
+      ],
+      "properties": {
+        "launch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LaunchSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "Name the user gave the server in the client config.",
+          "type": "string"
+        },
+        "server_id": {
+          "description": "Stable id: hash of the launch spec (stdio) or the origin URL (HTTP).",
+          "type": "string"
+        },
+        "transport": {
+          "$ref": "#/definitions/Transport"
+        }
+      }
+    },
+    "SessionRef": {
+      "description": "The agent session the message belongs to. Taint state is tracked per session.",
+      "type": "object",
+      "required": [
+        "session_id"
+      ],
+      "properties": {
+        "client": {
+          "description": "MCP client name, e.g. \"claude-desktop\", \"cursor\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      }
+    },
+    "ToolDefinition": {
+      "description": "A tool as advertised by a server. Extracted leniently: a malformed entry is still represented so it gets inspected rather than silently passed through.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "annotations": true,
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputSchema": {
+          "default": {}
+        },
+        "name": {
+          "type": "string"
+        },
+        "outputSchema": true,
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Transport": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "stdio",
+            "streamable_http"
+          ]
+        },
+        {
+          "description": "Legacy HTTP+SSE transport (pre 2025-03-26).",
+          "type": "string",
+          "enum": [
+            "sse"
+          ]
+        }
+      ]
+    },
+    "Trust": {
+      "type": "string",
+      "enum": [
+        "trusted",
+        "untrusted",
+        "unknown"
+      ]
+    }
+  }
+}

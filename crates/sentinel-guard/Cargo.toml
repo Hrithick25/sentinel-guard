@@ -1,0 +1,31 @@
+[package]
+name = "sentinel-guard"
+description = "SENTINEL Guard: local MCP security proxy and CLI (`sentinel`)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "sentinel"
+path = "src/main.rs"
+
+[dependencies]
+sentinel-proto.workspace = true
+sentinel-engine.workspace = true
+sentinel-ledger.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+getrandom.workspace = true
+sentinel-ml = { path = "../sentinel-ml", optional = true }
+
+[features]
+# The T1 injection classifier (ONNX Runtime, linked statically). Off: rules only.
+default = ["ml"]
+ml = ["dep:sentinel-ml"]
+
+[lints]
+workspace = true

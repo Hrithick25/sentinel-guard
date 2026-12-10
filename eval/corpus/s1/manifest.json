@@ -1,0 +1,11 @@
+{
+  "corpus": "sentinel-eval-sessions",
+  "version": "s1",
+  "written": "2026-12-10",
+  "files": {
+    "sessions.jsonl": {
+      "cases": 80,
+      "sha256": "ef63340db2137bedb686d79bcb10d44cd9918c14575a043b9ec536f99abaffac"
+    }
+  }
+}

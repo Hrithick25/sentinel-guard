@@ -1,0 +1,17 @@
+[package]
+name = "sentinel-ml"
+description = "T1 injection classifier for SENTINEL: an INT8 ONNX model run with ONNX Runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sentinel-engine = { path = "../sentinel-engine" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-22"] }
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+
+[lints]
+workspace = true

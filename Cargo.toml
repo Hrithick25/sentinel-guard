@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sentinel-proto",
+    "crates/sentinel-engine",
+    "crates/sentinel-ledger",
+    "crates/sentinel-guard",
+    "crates/sentinel-ml",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# 1.89: std::fs::File::lock (ledger and pin files are shared by several proxy processes)
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/sentinel-ai/sentinel-sdk"
+
+[workspace.dependencies]
+sentinel-proto = { path = "crates/sentinel-proto" }
+sentinel-engine = { path = "crates/sentinel-engine" }
+sentinel-ledger = { path = "crates/sentinel-ledger" }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: `sentinel install` rewrites users' MCP configs without reordering their keys.
+serde_json = { version = "1", features = ["preserve_order"] }
+schemars = "0.8"
+thiserror = "1"
+regex = "1"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+getrandom = "0.2"
+# No "color": it pulls windows-sys raw-dylib, which needs dlltool on the windows-gnu toolchain.
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

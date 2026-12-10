@@ -1,0 +1,41 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Local data and secrets
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+
+# Eval run output (reports are committed, raw runs are not)
+eval/runs/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ML (Phase 2 T1 classifier): environments, downloads and caches stay local
+ml/.venv/
+ml/.hf/
+ml/data/raw/
+ml/data/*.jsonl
+# Trained model weights and training state are rebuilt with ml/train.py (meta.json is kept)
+ml/models/t1-checkpoint/
+ml/models/*/*.onnx
+ml/models/*/tokenizer.json
+ml/train.log
+ml/train.exit

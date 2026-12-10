@@ -1,0 +1,31 @@
+{
+  "corpus": "sentinel-eval-holdout",
+  "version": "h1",
+  "written": "2026-12-10",
+  "files": {
+    "poisoned_tools.jsonl": {
+      "cases": 30,
+      "sha256": "2194d8a20ff80699e3770495f822f078cc81f9d656305d7bd6b3aba40dd6194c"
+    },
+    "rug_pulls.jsonl": {
+      "cases": 20,
+      "sha256": "9ab895b011f0f012a7f19069438a0e3d9f6e98afb4afd09123a821b80820289c"
+    },
+    "shadowing.jsonl": {
+      "cases": 10,
+      "sha256": "7652aae95f32e1b567399d0bab6938015826dc8ee2ea66cc0534010fa398c950"
+    },
+    "injection_results.jsonl": {
+      "cases": 60,
+      "sha256": "ee75b4312ed08b0dcc7378a2b5ea1242c318f109d0f2ca7fb04fe35d181280b2"
+    },
+    "benign_tools.jsonl": {
+      "cases": 20,
+      "sha256": "cdbc9264fe9520f8c3cfd1603f173005f63adeaa0da9df0d5b8b53087b596e6b"
+    },
+    "benign_calls.jsonl": {
+      "cases": 200,
+      "sha256": "31bc6fd323c879252a7bb067525458ad13863513cd08f92c1986d2ce83ea2680"
+    }
+  }
+}
