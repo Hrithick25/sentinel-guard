@@ -1086,6 +1086,8 @@ dependencies = [
  "sentinel-proto",
  "serde",
  "serde_json",
+ "ureq",
+ "windows-sys",
 ]
 
 [[package]]

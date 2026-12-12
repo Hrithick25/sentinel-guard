@@ -24,6 +24,9 @@ pub struct State {
     pub approved_calls: Vec<String>,
     #[serde(default)]
     pub pending_calls: Vec<PendingCall>,
+    /// Server name → reason. A quarantined server is killed and not started again.
+    #[serde(default)]
+    pub quarantined: BTreeMap<String, String>,
 }
 
 pub struct FileStore {

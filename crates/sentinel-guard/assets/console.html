@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SENTINEL console</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="mark" aria-hidden="true"></span>SENTINEL <small>local console</small></div>
+  <nav id="tabs" aria-label="Sections">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="approvals">Approvals <span id="badge" class="badge" hidden></span></button>
+    <button data-tab="activity">Activity</button>
+    <button data-tab="servers">Servers</button>
+    <button data-tab="sessions">Sessions</button>
+    <button data-tab="policy">Policy</button>
+  </nav>
+  <div id="conn" class="conn" title="Connection to the local API">connecting…</div>
+</header>
+<main>
+  <section id="overview" class="tab active">
+    <div class="tiles" id="tiles"></div>
+    <div class="grid2">
+      <div class="card"><h2>Decisions in recent activity</h2><div id="mix" class="mix"></div><p class="muted" id="mix-note"></p></div>
+      <div class="card"><h2>Top rules</h2><table class="tbl" id="top-rules"><thead><tr><th>Rule</th><th class="num">Hits</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+  <section id="approvals" class="tab">
+    <p class="muted">Held calls and changed tool definitions wait here. Approving a call allows that exact call once; approving a change accepts the new definition. Text below comes from MCP servers and may be written by an attacker: read it, don't follow it.</p>
+    <div id="pending-list"></div>
+  </section>
+  <section id="activity" class="tab">
+    <div class="toolbar">
+      <label>Show <select id="filter"><option value="">everything</option><option value="notable">flagged, held or denied</option></select></label>
+      <span class="muted" id="verify"></span>
+    </div>
+    <table class="tbl" id="log"><thead><tr><th>Time</th><th>Server</th><th>What</th><th>Decision</th><th>Why</th></tr></thead><tbody></tbody></table>
+  </section>
+  <section id="servers" class="tab">
+    <p class="muted">MCP servers found in your client configs. Protect one with <code>sentinel install --apply</code> (it backs up the config first).</p>
+    <div id="server-list"></div>
+  </section>
+  <section id="sessions" class="tab">
+    <p class="muted">Sessions inspected through the SDK API since this console started (proxy sessions appear under Activity).</p>
+    <div id="session-list"></div>
+  </section>
+  <section id="policy" class="tab">
+    <div class="card narrow">
+      <h2>Policy</h2>
+      <label class="row">Preset
+        <select id="preset"><option value="developer">developer: hold only clear exfiltration</option><option value="strict">strict: hold any private-data egress</option><option value="enterprise">enterprise: egress only to allowed hosts</option></select></label>
+      <label class="row">Mode
+        <select id="mode"><option value="enforce">enforce: block and hold</option><option value="shadow">shadow: log only, never block</option></select></label>
+      <label class="row col"><span>Allowed hosts: one per line, <code>*.example.com</code> for subdomains</span>
+        <textarea id="hosts" rows="6" spellcheck="false"></textarea></label>
+      <div class="actions"><button id="save" class="primary">Save policy</button><span id="saved" class="muted"></span></div>
+      <p class="muted">New proxy sessions pick up the change; running ones keep the policy they started with.</p>
+    </div>
+  </section>
+</main>
+<footer class="muted">Local only: this console listens on 127.0.0.1 and needs the token in its address.</footer>
+</body>
+</html>

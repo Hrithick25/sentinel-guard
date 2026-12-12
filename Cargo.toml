@@ -35,7 +35,9 @@ getrandom = "0.2"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# deny, not forbid: the one exception is the Win32 sandbox module
+# (crates/sentinel-guard/src/sandbox.rs, `mod win`), which allows it locally.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

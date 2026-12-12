@@ -17,6 +17,7 @@ use crate::shadow::{ShadowKind, ToolRegistry};
 use crate::store::{PendingCall, Pin, Store};
 use crate::taint::{self, Taint};
 use crate::text::{self, TextScan, TextSurface};
+use crate::trajectory::Trajectory;
 use crate::verdict::{Decision, Finding, Severity, Surface, Verdict};
 
 /// Scores at or above these turn into decisions.
@@ -61,6 +62,7 @@ pub struct Engine<S: Store> {
     /// In-flight calls: (server_id, request id) → tool name, to label their results.
     in_flight: HashMap<(String, String), String>,
     pub taint: Taint,
+    pub trajectory: Trajectory,
     pub policy: Policy,
     pub thresholds: Thresholds,
     classifier: Option<Box<dyn TextClassifier>>,
@@ -85,6 +87,7 @@ impl<S: Store> Engine<S> {
             capabilities: HashMap::new(),
             in_flight: HashMap::new(),
             taint: Taint::default(),
+            trajectory: Trajectory::default(),
             policy,
             thresholds: Thresholds::default(),
             classifier: None,
@@ -147,13 +150,13 @@ impl<S: Store> Engine<S> {
                     self.in_flight
                         .insert((server.to_owned(), id_key(id)), name.clone());
                 }
-                return self.inspect_call(server, name, arguments);
+                return self.inspect_call(server, name, arguments, ev.observed_at_ms);
             }
             (
                 Operation::ToolResult {
                     content,
                     structured_content,
-                    ..
+                    is_error,
                 },
                 Direction::ServerToClient,
             ) => {
@@ -176,7 +179,14 @@ impl<S: Store> Engine<S> {
                         format!("a tool result from {server_name}"),
                     ),
                 };
-                self.inspect_untrusted(&what, caps, &texts, Surface::ToolResult)
+                let mut v = self.inspect_untrusted(&what, caps, &texts, Surface::ToolResult);
+                for f in self
+                    .trajectory
+                    .on_result(tool.as_deref(), *is_error, ev.raw_len)
+                {
+                    v.push(f);
+                }
+                v
             }
             (Operation::ResourceContents { contents }, Direction::ServerToClient) => self
                 .inspect_untrusted(
@@ -384,7 +394,13 @@ impl<S: Store> Engine<S> {
 
     // ── tools/call ──────────────────────────────────────────────────────────
 
-    fn inspect_call(&mut self, server: &str, name: &str, arguments: &Value) -> Verdict {
+    fn inspect_call(
+        &mut self,
+        server: &str,
+        name: &str,
+        arguments: &Value,
+        now_ms: u64,
+    ) -> Verdict {
         let mut verdict = Verdict::allow();
         let quarantined = self
             .quarantined
@@ -417,6 +433,14 @@ impl<S: Store> Engine<S> {
         verdict.extend(args::inspect_call_with(name, arguments, &|host| {
             policy.host_allowed(host)
         }));
+
+        // Trajectory: loops, retry storms, bursts, memory poisoning, unusual arguments.
+        for f in self
+            .trajectory
+            .on_call(name, arguments, now_ms, self.taint.has_injection())
+        {
+            verdict.push(f);
+        }
 
         // Session taint: does this call move data out after untrusted content arrived?
         let caps = self.capabilities_of(server, name);

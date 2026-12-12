@@ -255,6 +255,17 @@ Effort assumes one or two engineers. Each phase ends with something that ships a
 - **Gate:** AgentDojo attack success rate under SENTINEL **≤5%** with utility loss **≤10 points**; ≤1 approval prompt per 50 tool calls in the developer preset.
 
 ### Phase 3: containment and depth (weeks 15–20)
+
+> **Status (2026-12-12): mostly delivered.**
+> - **Gate passed on Windows:** a hostile test server cannot read a private file in the user profile or open a connection under `--sandbox`. Benchmark v1 is published in `docs/BENCHMARK_V1.md`.
+> - **Done:**
+>   - trajectory analytics (s2: 0% attack success, 100% utility on developer);
+>   - LLM API proxy (Anthropic and OpenAI, streaming included);
+>   - local console with HTTP API and Python SDK;
+>   - sandbox manager (AppContainer + Job Object; bubblewrap and sandbox-exec built but untested);
+>   - quarantine (kill + block relaunch).
+> - **Deferred:** the WASM detector SDK and gRPC bridge (the HTTP API and Python SDK cover integration for now), and the T2 explainer lane.
+> - **Overview:** `docs/PLATFORM_OVERVIEW.md`.
 - **Sandbox manager:** stdio servers start with filesystem and network allow-lists derived from their capability labels. Quarantine means kill plus block relaunch.
 - WASM detector SDK + port of the useful Python detectors; a gRPC bridge for research detectors.
 - Trajectory analytics: loop and retry storms, cost anomalies, memory-write monitoring (ASI06), per-tool behavioural baselines.

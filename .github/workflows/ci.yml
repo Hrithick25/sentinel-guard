@@ -68,6 +68,7 @@ jobs:
           python eval/corpus/generate.py --check
           python eval/corpus/holdout.py --check
           python eval/corpus/sessions.py --check
+          python eval/corpus/trajectory.py --check
       - name: harness tests
         run: python -m unittest discover -s eval/tests -v
       - uses: dtolnay/rust-toolchain@stable
@@ -80,6 +81,10 @@ jobs:
         run: python eval/run_eval.py --detector sentinel_guard --corpus eval/corpus/h1 --out eval/runs/ci-h1.md
       - name: sessions + Phase 2 gate (attack success, utility, approvals)
         run: python eval/sessions_eval.py --out eval/runs/ci-sessions.md --gate developer
+      - name: trajectory sessions (s2) + same gate
+        run: python eval/sessions_eval.py --corpus eval/corpus/s2 --out eval/runs/ci-sessions-s2.md --gate developer
+      - name: Python SDK against the real binary
+        run: python -m unittest discover -s sdk/python/tests -v
       - uses: actions/upload-artifact@v4
         with:
           name: eval-report

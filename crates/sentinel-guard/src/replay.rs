@@ -186,7 +186,8 @@ fn replay_case(
             &msg,
             NormalizeContext {
                 event_id: format!("{id}#{i}"),
-                observed_at_ms: 0,
+                // Optional per-step wall-clock time (trajectory corpora); 0 = unknown.
+                observed_at_ms: step.get("at_ms").and_then(Value::as_u64).unwrap_or(0),
                 session: SessionRef {
                     session_id: id.to_owned(),
                     client: Some("replay".into()),

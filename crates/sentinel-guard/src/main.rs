@@ -1,12 +1,15 @@
 //! `sentinel` — SENTINEL Guard command line.
 
 mod install;
+mod llm;
 mod ml;
 mod mock;
 mod paths;
 mod policy_file;
 mod proxy;
 mod replay;
+mod sandbox;
+mod sessions;
 mod state;
 mod ui;
 
@@ -39,6 +42,19 @@ enum Command {
         /// Which MCP client launched this (for the audit log).
         #[arg(long)]
         client: Option<String>,
+        /// Run the server in a sandbox: no network, no files outside the allow-lists
+        /// (Windows: AppContainer + Job Object; Linux: bubblewrap; macOS: sandbox-exec).
+        #[arg(long)]
+        sandbox: bool,
+        /// With --sandbox: a file or directory the server may read (repeatable).
+        #[arg(long, requires = "sandbox")]
+        allow_read: Vec<PathBuf>,
+        /// With --sandbox: a file or directory the server may read and write (repeatable).
+        #[arg(long, requires = "sandbox")]
+        allow_write: Vec<PathBuf>,
+        /// With --sandbox: allow network access.
+        #[arg(long, requires = "sandbox")]
+        allow_net: bool,
         /// The server command and its arguments.
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -58,10 +74,30 @@ enum Command {
     Pending,
     /// Approve a held call or a changed tool definition by its id.
     Approve { id: String },
-    /// Open a local web page (127.0.0.1 only) to review and approve what is waiting.
+    /// Quarantine a server by name: a running proxy kills it, and it will not start again.
+    Quarantine {
+        name: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Lift a quarantine.
+    Release { name: String },
+    /// Proxy the Anthropic / OpenAI APIs (127.0.0.1 only) and check model tool calls.
+    LlmProxy {
+        /// Port to listen on (0 = any free port).
+        #[arg(long, default_value_t = llm::DEFAULT_PORT)]
+        port: u16,
+        /// Upstream for /v1/messages.
+        #[arg(long, default_value = "https://api.anthropic.com")]
+        anthropic_upstream: String,
+        /// Upstream for /v1/chat/completions.
+        #[arg(long, default_value = "https://api.openai.com")]
+        openai_upstream: String,
+    },
+    /// Open the local web console and API (127.0.0.1 only): approvals, activity, servers, policy.
     Ui {
-        /// Port to listen on (default: any free port).
-        #[arg(long, default_value_t = 0)]
+        /// Port to listen on (0 = any free port). SDK clients read it from `api.json`.
+        #[arg(long, default_value_t = ui::DEFAULT_PORT)]
         port: u16,
     },
     /// Show recent audit-log records.
@@ -130,12 +166,26 @@ fn main() -> ExitCode {
         Command::Run {
             name,
             client,
+            sandbox,
+            allow_read,
+            allow_write,
+            allow_net,
             command,
         } => proxy::run(proxy::RunOptions {
             name,
             client,
             command,
+            sandbox: sandbox.then_some(sandbox::Spec {
+                allow_read,
+                allow_write,
+                allow_net,
+            }),
         }),
+        Command::Quarantine { name, reason } => quarantine(
+            &name,
+            Some(reason.unwrap_or_else(|| "quarantined by the user".into())),
+        ),
+        Command::Release { name } => quarantine(&name, None),
         Command::Install(a) => install::install(&configs(a.config, a.client), a.apply, true)
             .map(|()| ExitCode::SUCCESS),
         Command::Uninstall(a) => install::install(&configs(a.config, a.client), a.apply, false)
@@ -149,6 +199,16 @@ fn main() -> ExitCode {
         }),
         Command::Pending => pending().map(|()| ExitCode::SUCCESS),
         Command::Approve { id } => approve(&id),
+        Command::LlmProxy {
+            port,
+            anthropic_upstream,
+            openai_upstream,
+        } => llm::run(llm::Config {
+            port,
+            anthropic_upstream,
+            openai_upstream,
+        })
+        .map(|()| ExitCode::SUCCESS),
         Command::Ui { port } => ui::run(port).map(|()| ExitCode::SUCCESS),
         Command::Log { limit } => log(limit).map(|()| ExitCode::SUCCESS),
         Command::Verify => verify(),
@@ -296,4 +356,24 @@ fn policy_cmd(
         serde_json::to_string_pretty(&policy).map_err(|e| e.to_string())?
     );
     Ok(())
+}
+
+fn quarantine(name: &str, reason: Option<String>) -> Result<ExitCode, String> {
+    let store = state::FileStore::new(paths::state_file());
+    let on = reason.is_some();
+    let changed = store
+        .update(|s| match reason {
+            Some(r) => s.quarantined.insert(name.to_owned(), r).is_none(),
+            None => s.quarantined.remove(name).is_some(),
+        })
+        .map_err(|e| e.to_string())?;
+    match (on, changed) {
+        (true, true) => println!(
+            "{name} is quarantined: running sessions stop within seconds; it will not start again."
+        ),
+        (true, false) => println!("{name} was already quarantined."),
+        (false, true) => println!("{name} is released."),
+        (false, false) => println!("{name} was not quarantined."),
+    }
+    Ok(ExitCode::SUCCESS)
 }

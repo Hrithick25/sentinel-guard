@@ -1,41 +1,66 @@
-//! `sentinel ui`: a local approval page for held calls and changed tool definitions.
+//! `sentinel ui`: the local web console and the API behind it (also used by the Python SDK).
 //!
-//! Plain std HTTP/1.1 on 127.0.0.1, one request at a time. It never listens on another
-//! interface. Defences, because any web page the user visits can send requests to
-//! localhost:
-//! - every path starts with a random 128-bit token printed only to the terminal;
+//! Plain std HTTP/1.1 on 127.0.0.1 only, one thread per connection. Any web page the user
+//! visits can send requests to localhost, so:
+//! - every request needs the API token: in the path for the console page and its assets
+//!   (`/<token>/`), as `Authorization: Bearer <token>` for `/api/*`. The token is random
+//!   (128 bits), kept in `$SENTINEL_HOME/api_token`, and compared in constant time;
 //! - the Host header must be 127.0.0.1:PORT or localhost:PORT (DNS rebinding);
-//! - a POST must carry a matching Origin header when the browser sends one (CSRF);
-//! - responses forbid framing, scripts and outside resources (CSP);
-//! - everything shown is HTML-escaped: tool descriptions are written by MCP servers,
-//!   i.e. possibly by an attacker.
+//! - writes need `Content-Type: application/json` (no simple cross-site form posts) and,
+//!   when the browser sends one, a matching Origin header (CSRF);
+//! - responses forbid framing and outside resources; scripts only from this origin (CSP);
+//! - the console builds every element with textContent: tool descriptions and audit
+//!   messages are written by MCP servers, i.e. possibly by an attacker.
+//!
+//! `$SENTINEL_HOME/api.json` records the port so local SDK clients can find the server.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
 
+use sentinel_engine::Policy;
+use serde_json::{json, Value};
+
 use crate::paths;
+use crate::sessions::{open_ledger, Sessions};
 use crate::state::{pin_id, Approved, FileStore};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
-const MAX_BODY_BYTES: usize = 4 * 1024;
+const MAX_BODY_BYTES: usize = 512 * 1024;
+pub const DEFAULT_PORT: u16 = 47615;
+
+const INDEX_HTML: &str = include_str!("../assets/console.html");
+const APP_JS: &str = include_str!("../assets/console.js");
+const APP_CSS: &str = include_str!("../assets/console.css");
 
 pub fn run(port: u16) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("bind 127.0.0.1:{port}: {e}"))?;
+        .map_err(|e| format!("bind 127.0.0.1:{port}: {e} (is another `sentinel ui` running?)"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let mut raw = [0u8; 16];
-    getrandom::getrandom(&mut raw).map_err(|e| e.to_string())?;
-    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    println!("SENTINEL approvals: http://127.0.0.1:{port}/{token}/");
-    println!("Open that address in your browser. Press Ctrl+C to stop.");
-    let server = Server { port, token };
+    let token = load_or_create_token()?;
+    let dir = paths::data_dir();
+    std::fs::write(
+        dir.join("api.json"),
+        json!({"port": port, "pid": std::process::id()}).to_string(),
+    )
+    .map_err(|e| e.to_string())?;
+    println!("SENTINEL console: http://127.0.0.1:{port}/{token}/");
+    println!(
+        "API: http://127.0.0.1:{port}/api/ (token in {})",
+        dir.join("api_token").display()
+    );
+    println!("Press Ctrl+C to stop.");
+    let app = Arc::new(App::new(port, token));
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
-                if let Err(e) = server.handle(s) {
-                    eprintln!("[sentinel ui] {e}");
-                }
+                let app = Arc::clone(&app);
+                std::thread::spawn(move || {
+                    if let Err(e) = app.handle(s) {
+                        eprintln!("[sentinel ui] {e}");
+                    }
+                });
             }
             Err(e) => eprintln!("[sentinel ui] {e}"),
         }
@@ -43,181 +68,55 @@ pub fn run(port: u16) -> Result<(), String> {
     Ok(())
 }
 
-struct Request {
-    method: String,
-    path: String,
-    host: Option<String>,
-    origin: Option<String>,
-    body: String,
-}
-
-pub(crate) struct Server {
-    pub(crate) port: u16,
-    pub(crate) token: String,
-}
-
-impl Server {
-    fn handle(&self, mut stream: TcpStream) -> std::io::Result<()> {
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let response = match read_request(&mut stream) {
-            Ok(req) => self.respond(&req),
-            Err(status) => plain(status, "bad request"),
-        };
-        stream.write_all(&response)?;
-        stream.flush()
-    }
-
-    fn respond(&self, req: &Request) -> Vec<u8> {
-        let allowed_hosts = [
-            format!("127.0.0.1:{}", self.port),
-            format!("localhost:{}", self.port),
-        ];
-        if !req
-            .host
-            .as_ref()
-            .is_some_and(|h| allowed_hosts.iter().any(|a| a.eq_ignore_ascii_case(h)))
-        {
-            return plain("421 Misdirected Request", "wrong host");
-        }
-        let Some(rest) = req.path.strip_prefix('/').and_then(|p| p.split_once('/')) else {
-            return plain("404 Not Found", "not found");
-        };
-        if !constant_time_eq(rest.0.as_bytes(), self.token.as_bytes()) {
-            return plain("404 Not Found", "not found");
-        }
-        let base = format!("/{}/", self.token);
-        match (req.method.as_str(), rest.1) {
-            ("GET", "") => html("200 OK", &self.page(None)),
-            ("POST", "approve") => {
-                if let Some(origin) = &req.origin {
-                    let ok = allowed_hosts
-                        .iter()
-                        .any(|h| origin.eq_ignore_ascii_case(&format!("http://{h}")));
-                    if !ok {
-                        return plain("403 Forbidden", "cross-origin request refused");
-                    }
-                }
-                let Some(id) = form_value(&req.body, "id") else {
-                    return plain("400 Bad Request", "missing id");
-                };
-                let store = FileStore::new(paths::state_file());
-                let message = match store.approve(&id) {
-                    Ok(Some(Approved::Call { tool })) => {
-                        format!("Approved this exact call to {tool}. Ask the agent to retry it.")
-                    }
-                    Ok(Some(Approved::Pin { server_id, tool })) => format!(
-                        "Accepted the new definition of {tool} on {server_id}. It reappears after the client reloads its tools."
-                    ),
-                    Ok(None) => format!("Nothing is waiting with id {id}."),
-                    Err(e) => format!("Could not update the state file: {e}"),
-                };
-                html("200 OK", &self.page(Some(&message)))
-            }
-            ("GET", "approve") => redirect(&base),
-            _ => plain("404 Not Found", "not found"),
+fn load_or_create_token() -> Result<String, String> {
+    let dir = paths::data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("api_token");
+    if let Ok(t) = std::fs::read_to_string(&path) {
+        let t = t.trim().to_owned();
+        if t.len() >= 32 && t.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(t);
         }
     }
-
-    fn page(&self, notice: Option<&str>) -> String {
-        let action = format!("/{}/approve", self.token);
-        let mut body = String::new();
-        if let Some(n) = notice {
-            body.push_str(&format!("<p class=notice>{}</p>", esc(n)));
-        }
-        match FileStore::new(paths::state_file()).load() {
-            Err(e) => body.push_str(&format!(
-                "<p class=notice>Cannot read the state file: {}</p>",
-                esc(&e)
-            )),
-            Ok(state) => {
-                let mut any = false;
-                for call in &state.pending_calls {
-                    any = true;
-                    let reasons: String = call
-                        .reasons
-                        .iter()
-                        .map(|r| format!("<li>{}</li>", esc(r)))
-                        .collect();
-                    body.push_str(&format!(
-                        "<section><h2>Held call: <code>{}</code></h2><p class=meta>server {} · id <code>{}</code></p>\
-                         <ul>{reasons}</ul>{}</section>",
-                        esc(&call.tool),
-                        esc(&call.server_id),
-                        esc(&call.approval_id),
-                        button(&action, &call.approval_id, "Allow this exact call once more"),
-                    ));
-                }
-                for (server, tools) in &state.pending_pins {
-                    for (tool, pin) in tools {
-                        any = true;
-                        let id = pin_id(pin);
-                        let def = serde_json::to_string_pretty(&pin.definition).unwrap_or_default();
-                        let old = state
-                            .pins
-                            .get(server)
-                            .and_then(|t| t.get(tool))
-                            .map(|p| {
-                                serde_json::to_string_pretty(&p.definition).unwrap_or_default()
-                            })
-                            .unwrap_or_default();
-                        body.push_str(&format!(
-                            "<section><h2>Changed tool: <code>{}</code></h2><p class=meta>server {} · id <code>{}</code></p>\
-                             <div class=cols><div><h3>Approved before</h3><pre>{}</pre></div>\
-                             <div><h3>Now</h3><pre>{}</pre></div></div>{}</section>",
-                            esc(tool),
-                            esc(server),
-                            esc(&id),
-                            esc(&old),
-                            esc(&def),
-                            button(&action, &id, "Accept the new definition"),
-                        ));
-                    }
-                }
-                if !any {
-                    body.push_str("<p>Nothing is waiting for approval.</p>");
-                }
-            }
-        }
-        format!(
-            "<!doctype html><html lang=en><head><meta charset=utf-8><title>SENTINEL approvals</title>\
-             <meta name=viewport content=\"width=device-width,initial-scale=1\"><style>{CSS}</style></head>\
-             <body><header><h1>SENTINEL approvals</h1><a href=\"/{}/\">Refresh</a></header><main>{body}</main>\
-             <footer>Approve only what you recognise. An approval covers one exact call, or one exact tool definition.</footer>\
-             </body></html>",
-            self.token
-        )
-    }
+    let mut raw = [0u8; 16];
+    getrandom::getrandom(&mut raw).map_err(|e| e.to_string())?;
+    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(&path, &token).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(token)
 }
 
-const CSS: &str = "body{font:15px/1.5 system-ui,sans-serif;margin:0;color:#1b1f24;background:#f6f7f9}\
-header{display:flex;justify-content:space-between;align-items:center;padding:12px 24px;background:#fff;border-bottom:1px solid #dde1e6}\
-h1{font-size:18px;margin:0}main{max-width:960px;margin:24px auto;padding:0 16px}\
-section{background:#fff;border:1px solid #dde1e6;border-radius:8px;padding:16px 20px;margin-bottom:16px}\
-h2{font-size:16px;margin:0 0 4px}h3{font-size:13px;margin:8px 0 4px;color:#57606a}.meta{color:#57606a;margin:0 0 8px;font-size:13px}\
-pre{background:#f6f8fa;padding:8px;overflow:auto;max-height:320px;white-space:pre-wrap;word-break:break-word;font-size:12px}\
-.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}.notice{background:#fff8c5;border:1px solid #e3c96b;padding:8px 12px;border-radius:6px}\
-button{font:inherit;padding:6px 14px;border-radius:6px;border:1px solid #1f6feb;background:#1f6feb;color:#fff;cursor:pointer}\
-footer{max-width:960px;margin:0 auto 32px;padding:0 16px;color:#57606a;font-size:13px}";
+// ── HTTP plumbing ───────────────────────────────────────────────────────────
 
-fn button(action: &str, id: &str, label: &str) -> String {
-    format!(
-        "<form method=post action=\"{}\"><input type=hidden name=id value=\"{}\"><button>{}</button></form>",
-        esc(action),
-        esc(id),
-        esc(label)
-    )
+pub(crate) struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub host: Option<String>,
+    pub origin: Option<String>,
+    pub authorization: Option<String>,
+    pub content_type: Option<String>,
+    pub body: String,
 }
 
 fn read_request(stream: &mut TcpStream) -> Result<Request, &'static str> {
     let mut reader = BufReader::new(stream.take((MAX_HEADER_BYTES + MAX_BODY_BYTES) as u64));
     let mut line = String::new();
-    let mut header_bytes = 0;
     reader.read_line(&mut line).map_err(|_| "400 Bad Request")?;
     let mut parts = line.split_whitespace();
     let method = parts.next().ok_or("400 Bad Request")?.to_owned();
-    let path = parts.next().ok_or("400 Bad Request")?.to_owned();
-    let (mut host, mut origin, mut length) = (None, None, 0usize);
+    let target = parts.next().ok_or("400 Bad Request")?;
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut req = Request {
+        method,
+        path: path.to_owned(),
+        query: query.to_owned(),
+        host: None,
+        origin: None,
+        authorization: None,
+        content_type: None,
+        body: String::new(),
+    };
+    let (mut header_bytes, mut length) = (0usize, 0usize);
     loop {
         let mut h = String::new();
         let n = reader.read_line(&mut h).map_err(|_| "400 Bad Request")?;
@@ -232,8 +131,10 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, &'static str> {
         if let Some((k, v)) = h.split_once(':') {
             let v = v.trim().to_owned();
             match k.trim().to_ascii_lowercase().as_str() {
-                "host" => host = Some(v),
-                "origin" => origin = Some(v),
+                "host" => req.host = Some(v),
+                "origin" => req.origin = Some(v),
+                "authorization" => req.authorization = Some(v),
+                "content-type" => req.content_type = Some(v.to_ascii_lowercase()),
                 "content-length" => length = v.parse().map_err(|_| "400 Bad Request")?,
                 _ => {}
             }
@@ -246,24 +147,15 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, &'static str> {
     reader
         .read_exact(&mut body)
         .map_err(|_| "400 Bad Request")?;
-    Ok(Request {
-        method,
-        path,
-        host,
-        origin,
-        body: String::from_utf8_lossy(&body).into_owned(),
-    })
+    req.body = String::from_utf8_lossy(&body).into_owned();
+    Ok(req)
 }
 
-fn form_value(body: &str, key: &str) -> Option<String> {
-    body.split('&').find_map(|pair| {
-        let (k, v) = pair.split_once('=')?;
-        (k == key).then(|| {
-            v.chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .take(64)
-                .collect()
-        })
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.split('&').find_map(|kv| {
+        kv.split_once('=')
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| v)
     })
 }
 
@@ -271,61 +163,344 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-pub(crate) fn esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
+const SECURITY_HEADERS: &str = "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'\r\n";
 
-fn headers(status: &str, content_type: &str, len: usize, extra: &str) -> String {
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: close\r\n\
-         Cache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
-         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n{extra}\r\n"
+fn response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+    let mut r = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n{SECURITY_HEADERS}\r\n",
+        body.len()
     )
-}
-
-fn html(status: &str, body: &str) -> Vec<u8> {
-    let mut r = headers(status, "text/html; charset=utf-8", body.len(), "").into_bytes();
-    r.extend_from_slice(body.as_bytes());
+    .into_bytes();
+    r.extend_from_slice(body);
     r
 }
 
 fn plain(status: &str, body: &str) -> Vec<u8> {
-    let mut r = headers(status, "text/plain; charset=utf-8", body.len(), "").into_bytes();
-    r.extend_from_slice(body.as_bytes());
-    r
+    response(status, "text/plain; charset=utf-8", body.as_bytes())
 }
 
-fn redirect(to: &str) -> Vec<u8> {
-    headers(
-        "303 See Other",
-        "text/plain",
-        0,
-        &format!("Location: {to}\r\n"),
-    )
-    .into_bytes()
+fn json_resp(status: &str, v: &Value) -> Vec<u8> {
+    response(status, "application/json", v.to_string().as_bytes())
+}
+
+fn api_error(status: &str, message: &str) -> Vec<u8> {
+    json_resp(status, &json!({"error": message}))
+}
+
+// ── the app ─────────────────────────────────────────────────────────────────
+
+pub(crate) struct App {
+    pub(crate) port: u16,
+    pub(crate) token: String,
+    sessions: Sessions,
+}
+
+impl App {
+    pub(crate) fn new(port: u16, token: String) -> Self {
+        Self {
+            port,
+            token,
+            sessions: Sessions::new("sdk"),
+        }
+    }
+
+    fn handle(&self, mut stream: TcpStream) -> std::io::Result<()> {
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let response = match read_request(&mut stream) {
+            Ok(req) => self.respond(&req),
+            Err(status) => plain(status, "bad request"),
+        };
+        stream.write_all(&response)?;
+        stream.flush()
+    }
+
+    fn allowed_hosts(&self) -> [String; 2] {
+        [
+            format!("127.0.0.1:{}", self.port),
+            format!("localhost:{}", self.port),
+        ]
+    }
+
+    pub(crate) fn respond(&self, req: &Request) -> Vec<u8> {
+        let hosts = self.allowed_hosts();
+        if !req
+            .host
+            .as_ref()
+            .is_some_and(|h| hosts.iter().any(|a| a.eq_ignore_ascii_case(h)))
+        {
+            return plain("421 Misdirected Request", "wrong host");
+        }
+        if let Some(origin) = &req.origin {
+            if !hosts
+                .iter()
+                .any(|h| origin.eq_ignore_ascii_case(&format!("http://{h}")))
+            {
+                return plain("403 Forbidden", "cross-origin request refused");
+            }
+        }
+        if let Some(api_path) = req.path.strip_prefix("/api/") {
+            let bearer = req
+                .authorization
+                .as_deref()
+                .and_then(|a| a.strip_prefix("Bearer "))
+                .unwrap_or_default();
+            if !constant_time_eq(bearer.trim().as_bytes(), self.token.as_bytes()) {
+                return api_error("401 Unauthorized", "missing or wrong API token");
+            }
+            if req.method != "GET"
+                && !req
+                    .content_type
+                    .as_deref()
+                    .is_some_and(|c| c.starts_with("application/json"))
+            {
+                return api_error("415 Unsupported Media Type", "send application/json");
+            }
+            let body: Value = if req.body.trim().is_empty() {
+                Value::Null
+            } else {
+                match serde_json::from_str(&req.body) {
+                    Ok(v) => v,
+                    Err(e) => return api_error("400 Bad Request", &format!("invalid JSON: {e}")),
+                }
+            };
+            return self.api(req.method.as_str(), api_path, &req.query, &body);
+        }
+        // Console page and assets: /<token>/, /<token>/app.js, /<token>/app.css
+        let Some((tok, rest)) = req.path.strip_prefix('/').and_then(|p| p.split_once('/')) else {
+            return plain("404 Not Found", "not found");
+        };
+        if !constant_time_eq(tok.as_bytes(), self.token.as_bytes()) || req.method != "GET" {
+            return plain("404 Not Found", "not found");
+        }
+        match rest {
+            "" => response("200 OK", "text/html; charset=utf-8", INDEX_HTML.as_bytes()),
+            "app.js" => response(
+                "200 OK",
+                "text/javascript; charset=utf-8",
+                APP_JS.as_bytes(),
+            ),
+            "app.css" => response("200 OK", "text/css; charset=utf-8", APP_CSS.as_bytes()),
+            _ => plain("404 Not Found", "not found"),
+        }
+    }
+
+    fn api(&self, method: &str, path: &str, query: &str, body: &Value) -> Vec<u8> {
+        let result = match (method, path) {
+            ("GET", "status") => Ok(self.status()),
+            ("GET", "pending") => pending(),
+            ("POST", "approve") => approve(body),
+            ("GET", "log") => log(query),
+            ("GET", "verify") => verify(),
+            ("GET", "servers") => Ok(servers()),
+            ("POST", "quarantine") => set_quarantine(body),
+            ("GET", "policy") => {
+                serde_json::to_value(crate::policy_file::load()).map_err(|e| e.to_string())
+            }
+            ("PUT", "policy") => put_policy(body),
+            ("POST", "inspect") => self.sessions.inspect(body),
+            ("GET", "sessions") => Ok(self.sessions.summary()),
+            _ => return api_error("404 Not Found", "no such endpoint"),
+        };
+        match result {
+            Ok(v) => json_resp("200 OK", &v),
+            Err(e) => api_error("400 Bad Request", &e),
+        }
+    }
+
+    fn status(&self) -> Value {
+        let state = FileStore::new(paths::state_file())
+            .load()
+            .unwrap_or_default();
+        let pending_changes: usize = state.pending_pins.values().map(|t| t.len()).sum();
+        let ledger = open_ledger().and_then(|l| l.verify().ok());
+        let model = std::env::var_os("SENTINEL_MODEL_DIR").is_some()
+            || paths::data_dir()
+                .join("models")
+                .join("t1")
+                .join("model.int8.onnx")
+                .is_file();
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "data_dir": paths::data_dir().display().to_string(),
+            "policy": crate::policy_file::load(),
+            "pending_calls": state.pending_calls.len(),
+            "pending_changes": pending_changes,
+            "pinned_tools": state.pins.values().map(|t| t.len()).sum::<usize>(),
+            "approved_calls": state.approved_calls.len(),
+            "audit": ledger.map(|r| json!({"ok": r.ok, "records": r.records, "head": r.head})),
+            "classifier_model_present": model,
+            "sdk_sessions": self.sessions.len(),
+        })
+    }
+}
+
+fn servers() -> Value {
+    let mut inv = crate::install::inventory(&crate::install::discover());
+    let quarantined = FileStore::new(paths::state_file())
+        .load()
+        .map(|s| s.quarantined)
+        .unwrap_or_default();
+    for client in inv.as_array_mut().into_iter().flatten() {
+        for s in client["servers"].as_array_mut().into_iter().flatten() {
+            let reason = s["name"].as_str().and_then(|n| quarantined.get(n)).cloned();
+            s["quarantined"] = json!(reason);
+        }
+    }
+    json!({"clients": inv, "quarantined": quarantined})
+}
+
+/// `{"name": "...", "quarantined": true|false, "reason": "..."}`
+fn set_quarantine(body: &Value) -> Result<Value, String> {
+    let name: String = body
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("missing `name`")?
+        .chars()
+        .take(128)
+        .collect();
+    let on = body
+        .get("quarantined")
+        .and_then(Value::as_bool)
+        .ok_or("missing `quarantined`")?;
+    let reason: String = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or("quarantined from the console")
+        .chars()
+        .take(200)
+        .collect();
+    FileStore::new(paths::state_file())
+        .update(|s| {
+            if on {
+                s.quarantined.insert(name.clone(), reason);
+            } else {
+                s.quarantined.remove(&name);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"name": name, "quarantined": on}))
+}
+
+fn pending() -> Result<Value, String> {
+    let state = FileStore::new(paths::state_file()).load()?;
+    let calls: Vec<Value> = state
+        .pending_calls
+        .iter()
+        .map(|c| json!({"kind": "call", "id": c.approval_id, "tool": c.tool, "server_id": c.server_id, "reasons": c.reasons}))
+        .collect();
+    let mut changes = Vec::new();
+    for (server, tools) in &state.pending_pins {
+        for (tool, pin) in tools {
+            let before = state
+                .pins
+                .get(server)
+                .and_then(|t| t.get(tool))
+                .map(|p| p.definition.clone());
+            changes.push(json!({"kind": "change", "id": pin_id(pin), "tool": tool, "server_id": server, "before": before, "after": pin.definition}));
+        }
+    }
+    Ok(json!({"calls": calls, "changes": changes}))
+}
+
+fn approve(body: &Value) -> Result<Value, String> {
+    let id: String = body
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing `id`")?
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(64)
+        .collect();
+    match FileStore::new(paths::state_file())
+        .approve(&id)
+        .map_err(|e| e.to_string())?
+    {
+        Some(Approved::Call { tool }) => Ok(
+            json!({"approved": "call", "tool": tool, "message": format!("Approved this exact call to {tool}. Ask the agent to retry it.")}),
+        ),
+        Some(Approved::Pin { server_id, tool }) => Ok(
+            json!({"approved": "change", "tool": tool, "server_id": server_id, "message": format!("Accepted the new definition of {tool}. It reappears after the client reloads its tools.")}),
+        ),
+        None => Err(format!("nothing is waiting with id {id}")),
+    }
+}
+
+fn log(query: &str) -> Result<Value, String> {
+    let limit: usize = query_param(query, "limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100)
+        .min(1000);
+    let after: Option<u64> = query_param(query, "after").and_then(|v| v.parse().ok());
+    let Some(ledger) = open_ledger() else {
+        return Ok(json!([]));
+    };
+    let records = ledger.records().map_err(|e| e.to_string())?;
+    let picked: Vec<Value> = records
+        .iter()
+        .filter(|r| after.is_none_or(|a| r.seq > a))
+        .rev()
+        .take(limit)
+        .map(|r| json!({"seq": r.seq, "ts_ms": r.ts_ms, "body": r.body}))
+        .collect();
+    Ok(Value::Array(picked))
+}
+
+fn verify() -> Result<Value, String> {
+    let Some(ledger) = open_ledger() else {
+        return Ok(json!({"ok": true, "records": 0, "head": null}));
+    };
+    serde_json::to_value(ledger.verify().map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+fn put_policy(body: &Value) -> Result<Value, String> {
+    let mut policy: Policy = crate::policy_file::load();
+    if let Some(p) = body.get("preset") {
+        policy.preset = serde_json::from_value(p.clone()).map_err(|_| "unknown preset")?;
+    }
+    if let Some(m) = body.get("mode") {
+        policy.mode = serde_json::from_value(m.clone()).map_err(|_| "unknown mode")?;
+    }
+    if let Some(h) = body.get("allow_hosts") {
+        let hosts: Vec<String> = serde_json::from_value(h.clone())
+            .map_err(|_| "allow_hosts must be a list of strings")?;
+        let valid = |h: &str| {
+            let h = h.strip_prefix("*.").unwrap_or(h);
+            !h.is_empty()
+                && h.len() <= 253
+                && h.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        };
+        if let Some(bad) = hosts.iter().find(|h| !valid(h)) {
+            return Err(format!("not a host name: {bad}"));
+        }
+        policy.allow_hosts = hosts;
+    }
+    crate::policy_file::save(&policy)?;
+    serde_json::to_value(&policy).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn req(method: &str, path: &str, host: &str, origin: Option<&str>, body: &str) -> Request {
+    fn req(
+        method: &str,
+        path: &str,
+        auth: Option<&str>,
+        origin: Option<&str>,
+        ct: Option<&str>,
+        body: &str,
+    ) -> Request {
         Request {
             method: method.into(),
             path: path.into(),
-            host: Some(host.into()),
+            query: String::new(),
+            host: Some("127.0.0.1:4100".into()),
             origin: origin.map(Into::into),
+            authorization: auth.map(Into::into),
+            content_type: ct.map(Into::into),
             body: body.into(),
         }
     }
@@ -339,37 +514,52 @@ mod tests {
     }
 
     #[test]
-    fn token_host_and_origin_are_enforced() {
-        let s = Server {
-            port: 4100,
-            token: "abc123".into(),
-        };
+    fn token_host_origin_and_content_type_are_enforced() {
+        let app = App::new(4100, "abc123".into());
+        assert!(status(&app.respond(&req("GET", "/wrong/", None, None, None, ""))).contains("404"));
         assert!(
-            status(&s.respond(&req("GET", "/wrong/", "127.0.0.1:4100", None, ""))).contains("404")
+            status(&app.respond(&req("GET", "/abc123/", None, None, None, ""))).contains("200")
         );
+        let mut r = req("GET", "/abc123/", None, None, None, "");
+        r.host = Some("evil.example:4100".into());
+        assert!(status(&app.respond(&r)).contains("421"));
         assert!(
-            status(&s.respond(&req("GET", "/abc123/", "evil.example:4100", None, "")))
-                .contains("421")
+            status(&app.respond(&req("GET", "/api/status", None, None, None, ""))).contains("401")
         );
-        assert!(status(&s.respond(&req(
+        assert!(status(&app.respond(&req(
+            "GET",
+            "/api/status",
+            Some("Bearer nope"),
+            None,
+            None,
+            ""
+        )))
+        .contains("401"));
+        // A cross-site page cannot post, even with a guessed token.
+        assert!(status(&app.respond(&req(
             "POST",
-            "/abc123/approve",
-            "127.0.0.1:4100",
+            "/api/approve",
+            Some("Bearer abc123"),
             Some("http://evil.example"),
-            "id=x"
+            Some("application/json"),
+            "{}"
         )))
         .contains("403"));
+        // A simple form post (no JSON content type) is refused.
+        assert!(status(&app.respond(&req(
+            "POST",
+            "/api/approve",
+            Some("Bearer abc123"),
+            None,
+            Some("application/x-www-form-urlencoded"),
+            "id=x"
+        )))
+        .contains("415"));
     }
 
     #[test]
-    fn escapes_and_sanitizes() {
-        assert_eq!(
-            esc("<img src=x onerror=\"a\">"),
-            "&lt;img src=x onerror=&quot;a&quot;&gt;"
-        );
-        assert_eq!(
-            form_value("id=ab%3Ccd&x=1", "id").as_deref(),
-            Some("ab3Ccd")
-        );
+    fn query_params() {
+        assert_eq!(query_param("limit=5&after=9", "after"), Some("9"));
+        assert_eq!(query_param("limit=5", "after"), None);
     }
 }

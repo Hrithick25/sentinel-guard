@@ -13,10 +13,10 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sentinel_engine::{Decision, Engine, Verdict};
 use sentinel_ledger::{load_or_create_key, Ledger};
@@ -37,6 +37,8 @@ pub struct RunOptions {
     pub name: String,
     pub client: Option<String>,
     pub command: Vec<String>,
+    /// Run the server in a sandbox with these limits.
+    pub sandbox: Option<crate::sandbox::Spec>,
 }
 
 struct Shared {
@@ -127,17 +129,26 @@ pub fn run(opts: RunOptions) -> Result<ExitCode, String> {
         store: FileStore::new(paths::state_file()),
     });
 
-    let mut child: Child = Command::new(&resolved)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| format!("could not start `{}`: {e}", resolved.display()))?;
-    let child_in = child.stdin.take().ok_or("server stdin unavailable")?;
-    let child_out = child.stdout.take().ok_or("server stdout unavailable")?;
+    if let Some(reason) = quarantined(&proxy.store, &opts.name) {
+        eprintln!(
+            "[sentinel] {} is quarantined ({reason}); not starting it. `sentinel release {}` lifts this.",
+            opts.name, opts.name
+        );
+        proxy.audit(json!({"kind": "quarantine_refused_start", "reason": reason}));
+        return Ok(ExitCode::FAILURE);
+    }
 
-    proxy.audit(json!({"kind": "session_start", "command": opts.command}));
+    let mut child = crate::sandbox::spawn(
+        &resolved,
+        args,
+        opts.sandbox.as_ref(),
+        &proxy.server.server_id,
+    )?;
+    let child_in = child.take_stdin().ok_or("server stdin unavailable")?;
+    let child_out = child.take_stdout().ok_or("server stdout unavailable")?;
+
+    proxy.audit(json!({"kind": "session_start", "command": opts.command,
+        "sandbox": opts.sandbox.as_ref().map(|s| json!({"allow_read": s.allow_read, "allow_write": s.allow_write, "allow_net": s.allow_net}))}));
 
     let p = Arc::clone(&proxy);
     // The client pump blocks on our stdin; it is left running when the server exits.
@@ -145,14 +156,36 @@ pub fn run(opts: RunOptions) -> Result<ExitCode, String> {
     let p = Arc::clone(&proxy);
     let server_pump = thread::spawn(move || p.server_pump(child_out));
 
+    // Wait for the server, checking every couple of seconds whether it was quarantined.
+    let mut last_check = Instant::now();
+    let code = loop {
+        if let Some(code) = child.try_wait().map_err(|e| e.to_string())? {
+            break code;
+        }
+        if last_check.elapsed() >= Duration::from_secs(2) {
+            last_check = Instant::now();
+            if let Some(reason) = quarantined(&proxy.store, &opts.name) {
+                proxy.notice(&format!(
+                    "{} was quarantined ({reason}): stopping it",
+                    opts.name
+                ));
+                proxy.audit(json!({"kind": "quarantine_kill", "reason": reason}));
+                child.kill();
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
     let _ = server_pump.join();
-    let status = child.wait().map_err(|e| e.to_string())?;
-    proxy.audit(json!({"kind": "session_end", "exit_code": status.code()}));
-    Ok(match status.code() {
+    proxy.audit(json!({"kind": "session_end", "exit_code": code}));
+    Ok(match code {
         Some(0) => ExitCode::SUCCESS,
         Some(c) => ExitCode::from(u8::try_from(c & 0xff).unwrap_or(1)),
         None => ExitCode::FAILURE,
     })
+}
+
+fn quarantined(store: &FileStore, name: &str) -> Option<String> {
+    store.load().ok()?.quarantined.get(name).cloned()
 }
 
 /// Outcome of reading one line with a size cap.
@@ -205,7 +238,7 @@ fn trim_line(buf: &[u8]) -> &[u8] {
 }
 
 impl Proxy {
-    fn client_pump(&self, stdin: impl Read, mut server_in: ChildStdin) {
+    fn client_pump(&self, stdin: impl Read, mut server_in: Box<dyn Write + Send>) {
         let mut reader = BufReader::new(stdin);
         loop {
             let line = match read_line_bounded(&mut reader, DEFAULT_MAX_MESSAGE_BYTES) {

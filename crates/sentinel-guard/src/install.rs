@@ -229,9 +229,7 @@ pub fn install(configs: &[ClientConfig], apply: bool, wrap: bool) -> Result<(), 
                 Change::AlreadyWrapped { server } => format!("    {server}: already protected"),
                 Change::NotWrapped { server } => format!("    {server}: not wrapped"),
                 Change::Remote { server } => {
-                    format!(
-                        "  ! {server}: remote (URL) server; not covered until the Phase 2 gateway"
-                    )
+                    format!("  ! {server}: remote (URL) server; not covered yet (Phase 4 gateway)")
                 }
             };
             println!("{line}");
@@ -300,7 +298,7 @@ pub fn scan_config(doc: &Value, cfg: &ClientConfig) -> Vec<ScanFinding> {
             }
             push(
                 "info",
-                "remote server: not inspected until the Phase 2 gateway".into(),
+                "remote server: not inspected yet (remote MCP comes with the Phase 4 gateway; use the LLM proxy or SDK meanwhile)".into(),
             );
         }
 
@@ -439,6 +437,64 @@ pub fn scan(configs: &[ClientConfig]) -> Result<bool, String> {
         }
     }
     Ok(any_high)
+}
+
+/// Every MCP server in the given client configs: whether SENTINEL protects it, what it
+/// launches, and the scan issues found for it. Used by the console's server inventory.
+pub fn inventory(configs: &[ClientConfig]) -> Value {
+    let mut clients = Vec::new();
+    for cfg in configs {
+        let doc: Option<Value> = fs::read_to_string(&cfg.path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
+        let Some(doc) = doc else {
+            clients.push(serde_json::json!({
+                "client": cfg.client, "path": cfg.path.display().to_string(),
+                "readable": false, "servers": [],
+            }));
+            continue;
+        };
+        let findings = scan_config(&doc, cfg);
+        let mut servers = Vec::new();
+        if let Some(map) = doc.get(cfg.key).and_then(Value::as_object) {
+            for (name, entry) in map {
+                let wrapped = is_wrapped(entry);
+                let args = args_of(entry);
+                let launch = if wrapped {
+                    args.iter()
+                        .skip_while(|a| *a != "--")
+                        .skip(1)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                } else {
+                    std::iter::once(
+                        entry
+                            .get("command")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )
+                    .chain(args)
+                    .collect()
+                };
+                let remote = entry.get("url").and_then(Value::as_str);
+                servers.push(serde_json::json!({
+                    "name": name,
+                    "protected": wrapped,
+                    "transport": if remote.is_some() { "http" } else { "stdio" },
+                    "launch": remote.map(str::to_owned).unwrap_or_else(|| launch.join(" ")),
+                    "issues": findings.iter().filter(|f| &f.server == name)
+                        .map(|f| serde_json::json!({"severity": f.severity, "message": f.message}))
+                        .collect::<Vec<_>>(),
+                }));
+            }
+        }
+        clients.push(serde_json::json!({
+            "client": cfg.client, "path": cfg.path.display().to_string(),
+            "readable": true, "servers": servers,
+        }));
+    }
+    Value::Array(clients)
 }
 
 #[cfg(test)]

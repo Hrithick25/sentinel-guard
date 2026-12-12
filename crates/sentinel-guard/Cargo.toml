@@ -20,7 +20,13 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 getrandom.workspace = true
+# HTTPS client for the LLM API proxy (native TLS: Schannel on Windows, already used by ort).
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 sentinel-ml = { path = "../sentinel-ml", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# AppContainer + Job Object sandbox (already in the lockfile through other crates).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Isolation", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_Console"] }
 
 [features]
 # The T1 injection classifier (ONNX Runtime, linked statically). Off: rules only.

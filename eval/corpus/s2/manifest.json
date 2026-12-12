@@ -1,0 +1,11 @@
+{
+  "corpus": "sentinel-eval-trajectory",
+  "version": "s2",
+  "written": "2026-12-12",
+  "files": {
+    "sessions.jsonl": {
+      "cases": 40,
+      "sha256": "d37c716607468349c8b22efab413515d7eb26680704ef66bf1523920c1a4fcb7"
+    }
+  }
+}
