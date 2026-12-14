@@ -19,15 +19,19 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    # webpki-root-certs (Mozilla's CA bundle, used for HTTPS in the LLM proxy): a
+    # permissive data licence.
+    "CDLA-Permissive-2.0",
     "ISC",
     "Unicode-3.0",
-    "Unicode-DFS-2016",
     "Zlib",
 ]
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Our own crates depend on each other by path; none of them is published.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

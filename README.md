@@ -62,6 +62,8 @@ sentinel uninstall --apply       # put the configs back
 
 # Containment
 sentinel run --name fs --sandbox --allow-write C:\work -- npx -y @modelcontextprotocol/server-filesystem C:\work
+#   --allow-net: internet; --allow-lan: home/office networks (Windows; Linux/macOS: either = all)
+#   grants end with the run (Windows: per-run AppContainer, revoked on exit)
 sentinel quarantine weather      # kill it now, never start it again
 sentinel release weather
 

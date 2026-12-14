@@ -52,9 +52,13 @@ enum Command {
         /// With --sandbox: a file or directory the server may read and write (repeatable).
         #[arg(long, requires = "sandbox")]
         allow_write: Vec<PathBuf>,
-        /// With --sandbox: allow network access.
+        /// With --sandbox: allow internet access (on Linux/macOS: all networks).
         #[arg(long, requires = "sandbox")]
         allow_net: bool,
+        /// With --sandbox: allow private networks (LAN, home, office). Windows only;
+        /// on Linux/macOS it is the same as --allow-net.
+        #[arg(long, requires = "sandbox")]
+        allow_lan: bool,
         /// The server command and its arguments.
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -170,6 +174,7 @@ fn main() -> ExitCode {
             allow_read,
             allow_write,
             allow_net,
+            allow_lan,
             command,
         } => proxy::run(proxy::RunOptions {
             name,
@@ -179,6 +184,7 @@ fn main() -> ExitCode {
                 allow_read,
                 allow_write,
                 allow_net,
+                allow_lan,
             }),
         }),
         Command::Quarantine { name, reason } => quarantine(

@@ -225,6 +225,17 @@ impl Shared {
                 return Ok(());
             }
         };
+        // The target is appended to the upstream URL, so it must be a plain path: anything
+        // else (`@host/...`, `//host/...`, an absolute URL) could redirect the request,
+        // and the user's API key with it, to another host.
+        if !req.target.starts_with('/') || req.target.starts_with("//") {
+            let _ = simple(
+                &mut stream,
+                "400 Bad Request",
+                &json!({"error": "the request target must be a path"}),
+            );
+            return Ok(());
+        }
         if header(&req.headers, "origin").is_some() {
             let _ = simple(
                 &mut stream,

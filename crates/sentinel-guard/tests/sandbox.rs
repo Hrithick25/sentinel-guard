@@ -97,6 +97,17 @@ fn sandbox_blocks_files_and_network() {
     let dir = file.parent().unwrap().display().to_string();
     let (read, _) = probe(&h, &["--sandbox", "--allow-read", &dir], &file, port);
     assert_eq!(read, "READ OK: TOP-SECRET-LINE");
+
+    // The grant ends with the run: a later sandboxed run without the flag is locked out
+    // again, and no AppContainer entry (S-1-15-2-...) is left on the folder.
+    let (read, _) = probe(&h, &["--sandbox"], &file, port);
+    assert!(
+        read.starts_with("READ FAILED"),
+        "grant outlived its run: {read}"
+    );
+    let acl = Command::new("icacls").arg(&dir).output().unwrap();
+    let acl = String::from_utf8_lossy(&acl.stdout);
+    assert!(!acl.contains("S-1-15-2-"), "leftover sandbox ACE: {acl}");
 }
 
 #[test]
@@ -175,4 +186,64 @@ fn quarantine_kills_a_running_sandboxed_server() {
     };
     assert!(!status.success());
     drop(stdin);
+}
+
+/// A run that is killed outright (no clean exit) leaves its grant and its record behind;
+/// the next sandboxed start revokes them.
+#[test]
+fn grants_of_a_killed_run_are_revoked_at_next_start() {
+    let h = home("crash");
+    let file = secret(&h);
+    let dir = file.parent().unwrap().display().to_string();
+    let mut child = Command::new(BIN)
+        .args([
+            "run",
+            "--name",
+            "hostile",
+            "--sandbox",
+            "--allow-read",
+            &dir,
+            "--",
+            BIN,
+            "__mock-server",
+        ])
+        .env("SENTINEL_HOME", &h)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert!(line.contains("serverInfo"), "{line}");
+    child.kill().unwrap(); // TerminateProcess: no cleanup runs
+    let _ = child.wait();
+
+    let records = || std::fs::read_dir(h.join("sandbox")).map_or(0, |d| d.count());
+    let acl = || {
+        let out = Command::new("icacls").arg(&dir).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert_eq!(records(), 1, "the killed run left no record");
+    assert!(acl().contains("S-1-15-2-"), "expected the leftover grant");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (read, _) = probe(&h, &["--sandbox"], &file, port);
+    assert!(read.starts_with("READ FAILED"), "{read}");
+    assert!(
+        !acl().contains("S-1-15-2-"),
+        "stale grant survived: {}",
+        acl()
+    );
+    assert_eq!(records(), 0);
 }

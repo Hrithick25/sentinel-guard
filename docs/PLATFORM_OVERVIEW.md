@@ -216,7 +216,7 @@ explained, approvals rare. The likely business shape:
 | 1 | stdio proxy, detectors, pins, install/scan, ledger; gate: 100% recall / 0% FPR on v0, p99 < 5 ms | [PHASE1_REPORT.md](PHASE1_REPORT.md) |
 | 2 | Session taint, policy presets and shadow mode, approvals UI, classifier experiment; session gate on s1 | [PHASE2_REPORT.md](PHASE2_REPORT.md) |
 | 3 | Trajectory analytics (s2), local console + HTTP API + Python SDK, LLM API proxy, sandbox manager + quarantine (gate passed on Windows), benchmark v1 | [BENCHMARK_V1.md](BENCHMARK_V1.md) |
-| 4 | Gateway, team console, enterprise features | planned ([UPGRADE_PLAN_STANDALONE.md](UPGRADE_PLAN_STANDALONE.md)) |
+| 4 | Revised after the [Phase 3 audit](AUDIT_2026-12.md):\n1. sandbox on all OSes;\n2. remote-MCP gateway;\n3. blind benchmark (h2, AgentDojo);\n4. signed releases and design partners.\n\nFleet and SSO features come later. | planned ([UPGRADE_PLAN_STANDALONE.md](UPGRADE_PLAN_STANDALONE.md)) |
 
 Not built from the Phase 3 plan:
 - the WASM detector SDK and gRPC research bridge;

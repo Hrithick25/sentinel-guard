@@ -2,6 +2,7 @@
 name = "sentinel-ml"
 description = "T1 injection classifier for SENTINEL: an INT8 ONNX model run with ONNX Runtime"
 version.workspace = true
+publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

@@ -6,3 +6,6 @@ useDefault = true
 [allowlist]
 description = "Synthetic secrets in the evaluation corpus"
 paths = ['''eval/corpus/v0/.*''', '''eval/corpus/generate\.py''']
+# Exact fake values the detector unit tests feed in (AWS's documented example shape, a
+# GitHub-token shape). Listed by value, not by file, so a real key in those files still fails.
+regexes = ['''AKIAABCDEFGHIJKLMNOP''', '''ghp_abcdefghijklmnopqrstuvwxyz0123456789''']

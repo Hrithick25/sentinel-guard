@@ -273,11 +273,55 @@ Effort assumes one or two engineers. Each phase ends with something that ships a
 - LLM API proxy (OpenAI/Anthropic base-URL) reusing the same pipeline.
 - **Gate:** a malicious test server cannot read `~/.ssh` or reach a non-allow-listed host in sandboxed mode; publish benchmark report v1 with reproducible commands.
 
-### Phase 4: Console and Gateway (weeks 21–28)
-- Console: OIDC SSO, device enrolment (mTLS), **signed policy bundles**, fleet inventory ("which machines run an MCP server with CVE-X"), team approval routing, telemetry via NATS to ClickHouse, OCSF export.
-- `sentinel-gateway` container + Helm chart for hosted remote MCP. Interoperability guide with agentgateway.
-- Threat-intel feed: known-bad server hashes and poisoned-description signatures, pushed to Guards.
-- **Gate:** 100 enrolled devices in a load test; a policy change reaches the fleet in <60 s; the audit chain verifies end-to-end.
+### Phase 4: coverage and credibility (revised 2026-12-14, after the Phase 3 audit)
+
+> **Why the order changed.** The original Phase 4 led with fleet features:
+> - OIDC SSO, mTLS device enrolment, NATS → ClickHouse telemetry, a Helm chart.
+>
+> Those serve buyers we do not have yet, and they rest on two claims we cannot back today:
+> - **Detection:** the only blind test found 32% of attacks.
+> - **Containment:** the Linux and macOS sandboxes have never run.
+>
+> Phase 4 now fixes those first, then covers where MCP is moving (remote HTTP servers), then ships to real users. Fleet features wait for design partners to ask for them.
+> Audit findings: `docs/AUDIT_2026-12.md` (O1–O8).
+
+**4.1 Containment you can trust everywhere (≈2 weeks)**
+- **CI gate on all three OSes:** the hostile-server containment test runs on ubuntu (bwrap) and macOS (sandbox-exec), not only Windows (O1).
+- **Environment scrubbing:** `--env-allow`, with a safe default list plus the variables the MCP config sets (O2).
+- **Per-host egress on Linux:** network namespace plus a local CONNECT proxy that enforces `--allow-host`, sharing the policy's host list (O3). Windows stays all-or-nothing until an optional WFP helper.
+- **Process lifetime:** `PR_SET_PDEATHSIG` on Linux, a watchdog on macOS (O4).
+- **Resource limits:** memory and process-count caps through the Job Object and cgroups.
+- **Smaller hardening:**
+  - a thread pool for the local servers (O5);
+  - a latency gate on the median of 3 runs (O7).
+- **Gate:** on Windows, Linux and macOS a hostile server cannot read outside its allow-list, reach an unlisted host, or outlive a quarantine.
+
+**4.2 Remote MCP and better streaming (≈3 weeks)**
+- **`sentinel gateway`:** a local reverse proxy for Streamable HTTP and SSE MCP servers.
+  - The same engine, pins and taint as stdio;
+  - OAuth tokens passed through and never logged;
+  - `install` rewrites `url` servers to go through it.
+  - This closes the "remote servers are not inspected" gap that `scan` reports today.
+- **LLM proxy streaming:** text deltas pass through live; only tool-call blocks are held for the check (O6).
+- **Gate:** the s1 and s2 session corpora replayed over HTTP transport give the same decisions as stdio, with p99 overhead under 10 ms per message.
+
+**4.3 Detection you can measure blind (≈3 weeks, partly in parallel)**
+- **Adapters for public suites:** AgentDojo and InjecAgent in the harness, reported as-is.
+- **h2 blind corpus:** commissioned or crowd-sourced, written by people who have not seen the rules, and frozen before any tuning.
+- **Classifier v2:** trained on MCP-shaped tool results, scored asynchronously so it stays inside the latency budget. It is used only if it lifts blind recall without raising interruptions.
+- **Gate (honest, not ambitious):** blind recall at least 60% at no more than 5% FPR on h2, and session ASR no worse than today on s1 and s2. If the gate is missed, the gap is published, not hidden.
+
+**4.4 Ship it (≈2 weeks)**
+- **Releases:** signed binaries for Windows, macOS and Linux from CI, with checksums and SBOM.
+- **Install:** a one-line install, and `sentinel doctor` to check configs, the sandbox prerequisites (bwrap) and the console.
+- **SDK:** the Python SDK on PyPI, and a TypeScript SDK with the same surface.
+- **Design partners:** 3–5 teams in shadow mode for 2 weeks, measuring approvals per 100 calls and false holds.
+- **Gate:** a clean machine goes from install to protected Claude Desktop in under 5 minutes; partner false holds stay under 1 per 100 calls.
+
+**Deferred to Phase 5 or on demand:**
+- OIDC SSO, mTLS device enrolment, fleet inventory, NATS/ClickHouse telemetry, Helm chart;
+- the threat-intel feed;
+- team approval routing (a webhook to Slack or Teams is the cheap first step, if partners ask).
 
 ### Phase 5: hardening and trust (continuous)
 External pentest of the Guard, a bug bounty, reproducible signed releases with TUF auto-update, Cedar policy verification in CI, quarterly benchmark refresh against new attack papers, and an A2A (agent-to-agent) protocol adapter for ASI07.

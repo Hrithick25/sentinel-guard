@@ -1080,6 +1080,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "getrandom 0.2.17",
+ "libc",
  "sentinel-engine",
  "sentinel-ledger",
  "sentinel-ml",

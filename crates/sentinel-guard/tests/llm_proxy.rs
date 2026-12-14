@@ -224,3 +224,20 @@ fn browser_requests_are_refused() {
     );
     assert!(head.starts_with("HTTP/1.1 403"), "{head}");
 }
+
+/// The request target is appended to the upstream URL: one that does not start with `/`
+/// (`@evil.example/...` would turn the upstream host into userinfo) must never be forwarded.
+#[test]
+fn request_target_must_be_a_path() {
+    let (up, seen) = fake_upstream(vec![]);
+    let p = start_proxy(up, "target");
+    for target in [
+        "@127.0.0.2:9/v1/messages",
+        "//127.0.0.2:9/v1/messages",
+        "http://evil.example/v1/messages",
+    ] {
+        let (head, _) = post(p.port, target, &json!({"model": "m"}), "");
+        assert!(head.starts_with("HTTP/1.1 400"), "{target}: {head}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "something was forwarded");
+}

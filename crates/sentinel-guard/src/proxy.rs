@@ -12,7 +12,6 @@
 //! answered by the proxy with a JSON-RPC error and never reach the server.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -80,7 +79,7 @@ pub fn run(opts: RunOptions) -> Result<ExitCode, String> {
         .command
         .split_first()
         .ok_or("no server command given after `--`")?;
-    let resolved = resolve_program(program);
+    let resolved = crate::sandbox::resolve_program(program);
 
     // Compile every detection regex now, not on the client's first message (~30-70 ms).
     let _ = sentinel_engine::text::scan("warm-up", sentinel_engine::text::TextSurface::Result);
@@ -148,7 +147,7 @@ pub fn run(opts: RunOptions) -> Result<ExitCode, String> {
     let child_out = child.take_stdout().ok_or("server stdout unavailable")?;
 
     proxy.audit(json!({"kind": "session_start", "command": opts.command,
-        "sandbox": opts.sandbox.as_ref().map(|s| json!({"allow_read": s.allow_read, "allow_write": s.allow_write, "allow_net": s.allow_net}))}));
+        "sandbox": opts.sandbox.as_ref().map(|s| json!({"allow_read": s.allow_read, "allow_write": s.allow_write, "allow_net": s.allow_net, "allow_lan": s.allow_lan}))}));
 
     let p = Arc::clone(&proxy);
     // The client pump blocks on our stdin; it is left running when the server exits.
@@ -175,6 +174,8 @@ pub fn run(opts: RunOptions) -> Result<ExitCode, String> {
         }
         thread::sleep(Duration::from_millis(100));
     };
+    // Whatever the server left running would keep its stdout open and the pump waiting.
+    child.kill();
     let _ = server_pump.join();
     proxy.audit(json!({"kind": "session_end", "exit_code": code}));
     Ok(match code {
@@ -515,32 +516,6 @@ fn strip_tools(raw: &[u8], blocked: &[String]) -> Option<Vec<u8>> {
             .is_none_or(|n| !blocked.iter().any(|b| b == n))
     });
     serde_json::to_vec(&value).ok()
-}
-
-/// On Windows, `npx` is really `npx.cmd`: search PATH with PATHEXT like the shell does.
-fn resolve_program(program: &str) -> PathBuf {
-    let path = PathBuf::from(program);
-    if !cfg!(windows) || path.components().count() > 1 || path.extension().is_some() {
-        return path;
-    }
-    let exts: Vec<String> = std::env::var("PATHEXT")
-        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
-        .split(';')
-        .filter(|e| !e.is_empty())
-        .map(str::to_owned)
-        .collect();
-    for dir in std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default()
-    {
-        for ext in &exts {
-            let candidate = dir.join(format!("{program}{ext}"));
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    path
 }
 
 #[cfg(test)]
