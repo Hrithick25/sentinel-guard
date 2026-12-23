@@ -89,20 +89,37 @@ class Approval:
     document: str
     fingerprint: str
     expires_at: int
+    #: Detector rules a reviewer looked at and accepted for this one job.
+    reviewed: tuple[str, ...] = ()
 
 
-def authorize(scope: Scope, recipient: Recipient, document: Document, *, expires_at: int) -> Approval:
-    """Host only. Snapshot a verified decision, with expiry in Unix seconds."""
+#: These count calls per session to catch a runaway agent. The journal already allows one
+#: attempt per job, and a batch of approved jobs looks exactly like a burst.
+_BATCH_RULES = frozenset({"TRAJ-LOOP", "TRAJ-BURST"})
+
+
+def authorize(scope: Scope, recipient: Recipient, document: Document, *, expires_at: int,
+              reviewed: tuple[str, ...] | list[str] = ()) -> Approval:
+    """Host only. Snapshot a verified decision, with expiry in Unix seconds.
+
+    When dispatch raises Blocked("guard_hold", rules), show the rules to a reviewer. If
+    they accept, authorize again with reviewed=rules. A deny cannot be accepted.
+    """
+    if (isinstance(reviewed, str)
+            or any(type(r) is not str or not re.fullmatch(r"[A-Z0-9-]{1,64}", r) for r in reviewed)):
+        raise ValueError("expected a list of rule names")
+    reviewed = tuple(sorted(set(reviewed)))
     if type(expires_at) is not int or expires_at <= time.time():
         raise Blocked("expired")
     if recipient.scope != scope:
         raise Blocked("recipient_scope")
     if document.scope != scope:
         raise Blocked("document_scope")
+    # Reviewed rules are appended only when present, so existing journals still match.
     fingerprint = _hash("sentinel.document.v1", scope.workspace, scope.client, scope.job,
                         recipient.address, document.ref, hashlib.sha256(document.content).hexdigest(),
-                        str(expires_at))
-    return Approval(scope, document.ref, fingerprint, expires_at)
+                        str(expires_at), *(("reviewed", *reviewed) if reviewed else ()))
+    return Approval(scope, document.ref, fingerprint, expires_at, reviewed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +155,9 @@ class Outbox:
                 status TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             )""")
+            db.execute("CREATE TABLE IF NOT EXISTS revoked (fingerprint TEXT PRIMARY KEY, at INTEGER NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS paused (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL)")
+            db.commit()
 
     def _connect(self) -> sqlite3.Connection:
         # Do not recreate a missing database in the middle of a run.
@@ -153,11 +173,46 @@ class Outbox:
             raise Blocked("job_conflict")
         return Receipt(*row) if row else None
 
+    def revoke(self, approval: Approval) -> None:
+        """Withdraw an approval. Raises Blocked if its job has already been attempted:
+        by then the document may have left. A new approval for the job is still possible.
+        """
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM releases WHERE job_key=?", (approval.scope.key,)).fetchone():
+                raise Blocked("already_attempted")
+            db.execute("INSERT OR IGNORE INTO revoked VALUES (?, ?)",
+                       (approval.fingerprint, int(time.time())))
+
+    def pause(self) -> None:
+        """Emergency stop for every worker on this journal, across restarts. A delivery
+        already handed to the adapter is not recalled. Pause after restoring a backup, and
+        resume only when every job sent since that backup is accounted for.
+        """
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO paused VALUES (1, ?)", (int(time.time()),))
+
+    def resume(self) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM paused")
+
+    def unresolved(self) -> list[Receipt]:
+        """Attempts with no known outcome, oldest first. 'started' may still be running."""
+        with closing(self._connect()) as db:
+            return [Receipt(*row) for row in db.execute(
+                """SELECT job_key, fingerprint, status, updated_at FROM releases
+                   WHERE status IN ('started', 'unknown') ORDER BY updated_at, job_key""")]
+
     def _reserve(self, approval: Approval) -> None:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if time.time() >= approval.expires_at:
                 raise Blocked("expired")
+            if db.execute("SELECT 1 FROM paused").fetchone():
+                raise Blocked("paused")
+            if db.execute("SELECT 1 FROM revoked WHERE fingerprint=?",
+                          (approval.fingerprint,)).fetchone():
+                raise Blocked("revoked")
             row = db.execute("SELECT fingerprint FROM releases WHERE job_key=?",
                              (approval.scope.key,)).fetchone()
             if row:
@@ -199,14 +254,16 @@ class Outbox:
         if time.time() >= approval.expires_at:
             raise Blocked("expired")
         recipient, document = resolve(approval.scope)
-        current = authorize(approval.scope, recipient, document, expires_at=approval.expires_at)
+        current = authorize(approval.scope, recipient, document, expires_at=approval.expires_at,
+                            reviewed=approval.reviewed)
         if current != approval:
             raise Blocked("approval_changed")
         # The mandatory scope check above cannot be overridden by a detector.
         # Rust inspects the outbound metadata. The opaque document is never parsed.
         verdict = session.check_call("send_email", {"to": recipient.address, "document": document.ref},
                                      server="sentinel-release")
-        if not verdict.allowed:
+        open_rules = set(verdict.blocking_rules) - _BATCH_RULES - set(approval.reviewed)
+        if verdict.decision == "deny" or (not verdict.allowed and (open_rules or not verdict.blocking_rules)):
             raise Blocked("guard_" + verdict.decision, verdict.rules)
         delivery = Delivery(approval.scope.key, recipient.address, document.content)
         self._reserve(approval)

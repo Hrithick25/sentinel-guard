@@ -15,6 +15,8 @@ class Verdict:
     rules: tuple[str, ...]
     blocked_tools: tuple[str, ...]
     call_id: int | None
+    #: The rules that caused a hold or deny, without those that only flagged.
+    blocking_rules: tuple[str, ...] = ()
 
     @property
     def allowed(self) -> bool:
@@ -22,9 +24,15 @@ class Verdict:
 
 
 class Session:
-    def __init__(self, preset: str = "developer", *, require_registered: bool = False) -> None:
-        """require_registered denies calls to tools not passed to register_tools."""
-        self._engine = Inspector(preset, require_registered)
+    def __init__(self, preset: str = "developer", *, require_registered: bool = False,
+                 allow_hosts: list[str] | tuple[str, ...] = ()) -> None:
+        """require_registered denies calls to tools not passed to register_tools.
+        allow_hosts lists where the enterprise preset may send: "example.com" or
+        "*.example.com". It never comes from a model.
+        """
+        if isinstance(allow_hosts, str):
+            raise ValueError("allow_hosts must be a list of host names")
+        self._engine = Inspector(preset, require_registered, list(allow_hosts))
 
     def _inspect(self, server: str, **event: Any) -> Verdict:
         data = json.dumps(event, allow_nan=False, ensure_ascii=False)
@@ -32,6 +40,7 @@ class Session:
         return Verdict(
             result["decision"], tuple(f["rule"] for f in result["findings"]),
             tuple(result.get("blocked_tools", ())), result.get("call_id"),
+            tuple(f["rule"] for f in result["findings"] if f["decision"] in ("hold", "deny")),
         )
 
     def register_tools(self, tools: list[dict], *, server: str = "app",

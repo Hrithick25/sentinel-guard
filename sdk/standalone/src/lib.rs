@@ -11,8 +11,8 @@ struct Inspector(Mutex<Session<MemoryStore>>);
 #[pymethods]
 impl Inspector {
     #[new]
-    #[pyo3(signature = (preset, require_registered = false))]
-    fn new(preset: &str, require_registered: bool) -> PyResult<Self> {
+    #[pyo3(signature = (preset, require_registered = false, allow_hosts = Vec::new()))]
+    fn new(preset: &str, require_registered: bool, allow_hosts: Vec<String>) -> PyResult<Self> {
         let preset = match preset {
             "developer" => Preset::Developer,
             "strict" => Preset::Strict,
@@ -21,6 +21,7 @@ impl Inspector {
         };
         let mut session = Session::local("local", preset);
         session.engine.policy.require_registered = require_registered;
+        session.engine.policy.allow_hosts = allow_hosts;
         Ok(Self(Mutex::new(session)))
     }
 

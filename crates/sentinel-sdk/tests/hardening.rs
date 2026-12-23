@@ -74,10 +74,10 @@ fn a_secret_is_recognised_when_encoded_or_split() {
     let hex: String = KEY.bytes().map(|b| format!("{b:02x}")).collect();
     for body in [
         json!({"body": KEY}),
-        json!({"body": "a2V5PUFLSUFRV0VSVFlVSU9QQVNERkdI"}),
+        json!({"body": "a2V5PUFLSUFBQkNERUZHSElKS0xNTk9Q"}),
         json!({"body": hex}),
-        json!({"body": "AKIAQWER TYUIOPASDFGH"}),
-        json!({"body": "it is A-K-I-A-Q-W-E-R-T-Y-U-I-O-P-A-S-D-F-G-H ok"}),
+        json!({"body": "AKIAABCD EFGHIJKLMNOP"}),
+        json!({"body": "it is A-K-I-A-A-B-C-D-E-F-G-H-I-J-K-L-M-N-O-P ok"}),
         json!({"a": &KEY[..9], "b": &KEY[9..]}),
     ] {
         let mut s = session();

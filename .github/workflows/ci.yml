@@ -40,13 +40,14 @@ jobs:
           CI: "true"
 
       - name: Install standalone wheel from local sources
-        run: python -m pip install --no-deps ./sdk/standalone
+        run: python -m pip install "./sdk/standalone[pdf]"
       - name: Run embedded SDK tests without the console
         run: python -m unittest discover -s sdk/standalone/tests -v
       - name: Replay document releases with a local adapter
         run: |
           python sdk/standalone/examples/replay.py
           python sdk/standalone/examples/check_clients.py
+          python sdk/standalone/examples/preview.py
 
   supply-chain:
     runs-on: ubuntu-latest
