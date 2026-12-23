@@ -38,14 +38,14 @@ pub fn restrict(path: &Path) {
     let _ = path;
 }
 
+/// Create `dir` and any missing parents, readable by the owner only. A directory that is
+/// already there keeps its permissions: it may be shared, such as `/tmp`.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 /// Write a file only its owner can read, from the moment it exists.
@@ -69,4 +69,25 @@ pub fn ledger_file() -> PathBuf {
 
 pub fn key_file() -> PathBuf {
     data_dir().join("ledger.key")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_new_directories_are_made_private() {
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let base = env::temp_dir().join(format!("sentinel-paths-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
+        create_private_dir(&base).unwrap();
+        create_private_dir(&base.join("new")).unwrap();
+        assert_eq!((mode(&base), mode(&base.join("new"))), (0o755, 0o700));
+        write_private(&base.join("file"), b"x").unwrap();
+        assert_eq!(mode(&base.join("file")), 0o600);
+        fs::remove_dir_all(&base).unwrap();
+    }
 }
