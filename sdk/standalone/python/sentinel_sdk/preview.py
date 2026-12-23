@@ -135,6 +135,7 @@ div {{ overflow-x: auto }}
 table {{ border-collapse: collapse; width: 100% }}
 th, td {{ text-align: left; vertical-align: top; padding: .5rem .75rem; border-bottom: 1px solid #d9dde1; overflow-wrap: break-word }}
 td:first-child {{ font-weight: 600; white-space: nowrap }}
+td:last-child {{ min-width: 18rem }}
 .mismatch td:first-child {{ color: #b3261e }} .review td:first-child {{ color: #8a5300 }}
 .not-checked td:first-child {{ color: #5b4b9a }} .ok td:first-child {{ color: #1b6e3c }}
 </style>
