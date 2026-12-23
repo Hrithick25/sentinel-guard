@@ -1,5 +1,7 @@
 # SENTINEL Guard: platform overview
 
+> **Historical Guard document.** See the [SDK architecture](SDK_ARCHITECTURE.md) for present priorities, implementation status and security limits.
+
 *Brief, architecture, components, use cases and market. Status as of 2026-12-12 (Phases 0–3).*
 
 ## 1. Brief
@@ -124,7 +126,7 @@ sequenceDiagram
 ### Trust boundaries and hardening
 
 - Anything an MCP server or a web page wrote is treated as attacker-controlled. The console renders it with `textContent` only, and the CSP forbids inline script and style.
-- The local API requires a 128-bit token, kept in `$SENTINEL_HOME/api_token` and compared in constant time. Writes require a JSON content type and a matching Origin, which blocks CSRF from browsers.
+- The local API requires a 128-bit token: an inspect-only one for SDK clients in `$SENTINEL_HOME/api_token`, and an admin one shown only on a terminal. Both are compared in constant time. Writes require a JSON content type and a matching Origin, which blocks CSRF from browsers.
 - The LLM proxy refuses browser requests and forwards the user's API key without logging it.
 - `unsafe` is denied workspace-wide; the one exception is the Win32 FFI in the sandbox module.
 

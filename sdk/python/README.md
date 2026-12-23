@@ -1,4 +1,8 @@
-# sentinel-guard-client (Python SDK)
+# sentinel-guard-client (Python HTTP client)
+
+For embedded execution without the console, use the [standalone SDK](../standalone/README.md).
+Guard call approval permits **one matching held retry** across the local user's sessions.
+A fresh hold requires fresh approval. Approval of a changed tool definition updates its pin.
 
 Use SENTINEL from your own agent or app, without the MCP proxy. Send each tool call to
 SENTINEL before you run it and each result after; you get back a verdict from the same
@@ -21,6 +25,11 @@ sentinel ui            # console + API on http://127.0.0.1:47615 ; prints the co
 
 The API token is created once and kept in `$SENTINEL_HOME/api_token`. The client reads it
 from there, so code on the same machine and under the same user needs no configuration.
+It can only inspect and read the status.
+
+Everything else needs the admin token. `sentinel ui` makes a new one at each start and shows
+it only in the console address on a terminal. For a service, set `SENTINEL_ADMIN_TOKEN` (32+
+letters and digits) for `sentinel ui`. Never give it to the agent's process.
 
 ## Install
 
@@ -70,7 +79,10 @@ or denied. It then scans the function's return value.
 
 ### Administration
 
+Run this in an operator tool, not in the agent:
+
 ```python
+guard = Client(admin_token=token)
 guard.status()                      # policy, pending count, audit-chain state
 guard.pending(); guard.approve(id)  # held calls and changed tool definitions
 guard.log(limit=50); guard.verify() # tamper-evident audit log
@@ -88,7 +100,8 @@ guard.set_policy(preset="strict", mode="shadow", allow_hosts=["api.example.com"]
 
 ## HTTP API (for other languages)
 
-Every request needs `Authorization: Bearer <token>`. Writes also need
+Every request needs `Authorization: Bearer <token>`. The API token works for `inspect` and
+`status`; the rest answer 403 without the admin token. Writes also need
 `Content-Type: application/json`. The server listens on 127.0.0.1 only.
 
 | Method | Path | Body / query |

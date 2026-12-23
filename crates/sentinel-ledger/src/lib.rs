@@ -11,12 +11,15 @@
 //! key the chain cannot be recomputed (threat model TM-T3). Several proxy processes (one per
 //! MCP server) append to the same file; an exclusive OS file lock serialises them.
 //!
-//! Limitation, as in the Python store: removing records from the *end* is only detectable
-//! by comparing with a previously exported head (`Ledger::head`).
+//! The chain alone cannot show that records are missing from the *end*. Each append
+//! therefore also writes the newest sequence and hash to a head file, which `verify`
+//! compares. By default it sits next to the log, where whoever can edit one can edit both:
+//! set `SENTINEL_AUDIT_HEAD` to a path under separate control for real protection.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
@@ -25,7 +28,7 @@ use serde_json::Value;
 use sha2::Sha256;
 
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-/// Bodies larger than this are rejected so the tail read always finds a whole record.
+/// Bodies larger than this are shortened so the tail read always finds a whole record.
 pub const MAX_RECORD_BYTES: usize = 48 * 1024;
 const TAIL_READ: u64 = 64 * 1024;
 
@@ -76,9 +79,49 @@ pub struct VerifyReport {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct Head {
+    seq: u64,
+    hash: String,
+}
+
 pub struct Ledger {
     path: PathBuf,
+    head_path: PathBuf,
     key: Vec<u8>,
+    tail: Mutex<Option<Tail>>,
+}
+
+/// The open log and its last record as of `len` bytes. Reopening and rereading a file that
+/// was just written costs tens of milliseconds under a virus scanner.
+struct Tail {
+    file: File,
+    head: File,
+    len: u64,
+    last: Option<(u64, String)>,
+}
+
+/// Shorten long strings and lists, so an oversized field cannot suppress its own record.
+fn shorten(value: &mut Value, max_chars: usize, max_items: usize) {
+    match value {
+        Value::String(s) => {
+            if let Some((i, _)) = s.char_indices().nth(max_chars) {
+                let total = s.len();
+                s.truncate(i);
+                s.push_str(&format!("… [{total} bytes]"));
+            }
+        }
+        Value::Array(items) => {
+            items.truncate(max_items);
+            items
+                .iter_mut()
+                .for_each(|v| shorten(v, max_chars, max_items));
+        }
+        Value::Object(map) => map
+            .values_mut()
+            .for_each(|v| shorten(v, max_chars, max_items)),
+        _ => {}
+    }
 }
 
 impl Ledger {
@@ -90,7 +133,22 @@ impl Ledger {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        Ok(Self { path, key })
+        let head_path = std::env::var_os("SENTINEL_AUDIT_HEAD")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| path.with_extension("head"));
+        Ok(Self {
+            path,
+            head_path,
+            key,
+            tail: Mutex::new(None),
+        })
+    }
+
+    /// Keep the head file somewhere else.
+    pub fn with_head_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.head_path = path.into();
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -107,20 +165,63 @@ impl Ledger {
     }
 
     /// Append one record. Safe across processes.
-    pub fn append(&self, body: Value) -> Result<Record> {
+    pub fn append(&self, mut body: Value) -> Result<Record> {
+        for (chars, items) in [(1024, 64), (128, 16)] {
+            if body.to_string().len() <= MAX_RECORD_BYTES {
+                break;
+            }
+            shorten(&mut body, chars, items);
+            if let Some(o) = body.as_object_mut() {
+                o.insert("shortened".into(), Value::Bool(true));
+            }
+        }
         let size = body.to_string().len();
         if size > MAX_RECORD_BYTES {
             return Err(LedgerError::TooLarge(size));
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&self.path)?;
-        file.lock()?;
+        let mut guard = self.tail.lock().unwrap_or_else(PoisonError::into_inner);
+        // Reopen if the log was moved, deleted or replaced behind the open handle.
+        let mut current = match guard.take() {
+            Some(t)
+                if fs::metadata(&self.path).ok().map(|m| m.len())
+                    == Some(t.file.metadata()?.len())
+                    && self.head_path.exists() =>
+            {
+                t
+            }
+            _ => {
+                let file = OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .append(true)
+                    .open(&self.path)?;
+                restrict_permissions(&self.path);
+                Tail {
+                    file,
+                    head: OpenOptions::new()
+                        .create(true)
+                        .truncate(false)
+                        .write(true)
+                        .open(&self.head_path)?,
+                    len: u64::MAX,
+                    last: None,
+                }
+            }
+        };
+        current.file.lock()?;
         let result = (|| {
-            let (prev, seq) = match last_record(&mut file)? {
-                Some(r) => (r.hash, r.seq + 1),
+            let Tail {
+                file,
+                head: head_file,
+                len,
+                last,
+            } = &mut current;
+            // Another process appended since: read its last record.
+            if file.metadata()?.len() != *len {
+                *last = last_record(file)?.map(|r| (r.seq, r.hash));
+            }
+            let (prev, seq) = match last.take() {
+                Some((seq, hash)) => (hash, seq + 1),
                 None => (GENESIS.to_owned(), 0),
             };
             let ts_ms = SystemTime::now()
@@ -140,9 +241,24 @@ impl Ledger {
             line.push('\n');
             file.write_all(line.as_bytes())?;
             file.flush()?;
+            *len = file.metadata()?.len();
+            *last = Some((record.seq, record.hash.clone()));
+            let head = Head {
+                seq: record.seq,
+                hash: record.hash.clone(),
+            };
+            let head =
+                serde_json::to_string(&head).map_err(|e| LedgerError::Corrupt(e.to_string()))?;
+            head_file.set_len(0)?;
+            head_file.seek(SeekFrom::Start(0))?;
+            head_file.write_all(head.as_bytes())?;
             Ok(record)
         })();
-        let _ = file.unlock();
+        let _ = current.file.unlock();
+        // After an error the cached tail cannot be trusted; the next append rereads it.
+        if result.is_ok() {
+            *guard = Some(current);
+        }
         result
     }
 
@@ -208,12 +324,43 @@ impl Ledger {
             }
             prev = r.hash.clone();
         }
+        if let Some(error) = self.missing_tail(&records)? {
+            return Ok(VerifyReport {
+                ok: false,
+                records: records.len() as u64,
+                head: None,
+                error: Some(error),
+            });
+        }
         Ok(VerifyReport {
             ok: true,
             records: records.len() as u64,
             head: records.last().map(|r| r.hash.clone()),
             error: None,
         })
+    }
+
+    /// Are records missing that the head file says were written? A log from before head
+    /// files existed has none, which is fine.
+    fn missing_tail(&self, records: &[Record]) -> Result<Option<String>> {
+        let text = match fs::read_to_string(&self.head_path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let Ok(head) = serde_json::from_str::<Head>(&text) else {
+            return Ok(Some("the head file is unreadable".into()));
+        };
+        let found = usize::try_from(head.seq)
+            .ok()
+            .and_then(|i| records.get(i))
+            .is_some_and(|r| r.hash == head.hash);
+        Ok((!found).then(|| {
+            format!(
+                "the newest records are missing: record {} was written but is not in the log",
+                head.seq + 1
+            )
+        }))
     }
 
     /// Hash of the last record: export it elsewhere to detect tail truncation.
@@ -341,6 +488,36 @@ mod tests {
     }
 
     #[test]
+    fn deleting_the_newest_records_is_detected() {
+        let dir = temp_dir("tail");
+        let ledger = Ledger::open(dir.join("audit.jsonl"), vec![1u8; 32]).unwrap();
+        for i in 0..4 {
+            ledger.append(json!({"n": i})).unwrap();
+        }
+        let text = fs::read_to_string(ledger.path()).unwrap();
+        let kept: Vec<&str> = text.lines().take(2).collect();
+        fs::write(ledger.path(), kept.join("\n") + "\n").unwrap();
+        let report = ledger.verify().unwrap();
+        assert!(!report.ok && report.error.unwrap().contains("newest records"));
+        fs::write(ledger.path(), "").unwrap();
+        assert!(!ledger.verify().unwrap().ok);
+    }
+
+    #[test]
+    fn an_oversized_body_is_shortened_not_lost() {
+        let dir = temp_dir("oversized");
+        let ledger = Ledger::open(dir.join("audit.jsonl"), vec![1u8; 32]).unwrap();
+        let findings = vec![json!({"tool": "é".repeat(60_000), "rule": "ARG-SHELL"}); 500];
+        let r = ledger
+            .append(json!({"decision": "hold", "findings": findings}))
+            .unwrap();
+        assert_eq!(r.body["decision"], "hold");
+        assert_eq!(r.body["shortened"], true);
+        ledger.append(json!({"n": 1})).unwrap();
+        assert!(ledger.verify().unwrap().ok);
+    }
+
+    #[test]
     fn wrong_key_fails_verification() {
         let dir = temp_dir("key");
         let path = dir.join("audit.jsonl");
@@ -381,6 +558,23 @@ mod tests {
             .unwrap();
         assert!(report.ok, "{report:?}");
         assert_eq!(report.records, 100);
+    }
+
+    #[test]
+    fn interleaved_writers_and_a_replaced_log_keep_a_valid_chain() {
+        let dir = temp_dir("interleaved");
+        let path = dir.join("audit.jsonl");
+        let open = || Ledger::open(&path, vec![9u8; 32]).unwrap();
+        let (a, b) = (open(), open());
+        for i in 0..6 {
+            a.append(json!({"a": i})).unwrap();
+            b.append(json!({"b": i})).unwrap();
+        }
+        assert_eq!(a.verify().unwrap().records, 12);
+        assert!(a.verify().unwrap().ok);
+        fs::rename(&path, dir.join("old.jsonl")).unwrap();
+        assert_eq!(a.append(json!({"a": "new"})).unwrap().seq, 0);
+        assert!(a.verify().unwrap().ok);
     }
 
     #[test]

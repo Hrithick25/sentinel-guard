@@ -28,6 +28,6 @@ pub use capability::Capabilities;
 pub use engine::{approval_id, normalize_definition, Engine, TextClassifier, Thresholds};
 pub use policy::{Mode, Override, Policy, Preset};
 pub use store::{MemoryStore, PendingCall, Pin, Store};
-pub use taint::{Taint, TaintSignal};
+pub use taint::{Taint, TaintDelta, TaintSignal};
 pub use trajectory::Trajectory;
 pub use verdict::{Decision, Finding, Severity, Surface, Verdict};

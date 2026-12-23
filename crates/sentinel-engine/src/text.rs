@@ -27,9 +27,11 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine as _;
 use regex::Regex;
 
-/// Upper bound on text inspected per block (TM-D2). Longer text is truncated.
+/// Text is inspected in chunks of this size (TM-D2).
 pub const MAX_SCAN_BYTES: usize = 256 * 1024;
 /// Derived views (ROT13, joins) are only built for text up to this size.
+/// Neighbouring chunks share this much, so a payload on a boundary is seen whole.
+const CHUNK_OVERLAP: usize = 4 * 1024;
 const MAX_VIEW_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -599,9 +601,43 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Scan one block of text.
+/// Scan one block of text, however long (messages are capped before they get here).
 pub fn scan(text: &str, surface: TextSurface) -> TextScan {
-    let text = truncate(text, MAX_SCAN_BYTES);
+    if text.len() <= MAX_SCAN_BYTES {
+        return scan_chunk(text, surface);
+    }
+    let mut scans = Vec::new();
+    let mut rest = text;
+    loop {
+        let chunk = truncate(rest, MAX_SCAN_BYTES);
+        scans.push(scan_chunk(chunk, surface));
+        if chunk.len() == rest.len() {
+            return merge(scans);
+        }
+        rest = &rest[truncate(rest, chunk.len() - CHUNK_OVERLAP).len()..];
+    }
+}
+
+/// Plain text hidden in `text` as base64, hex or percent-encoding.
+pub fn decoded(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for blob in BASE64_BLOB.find_iter(text).take(64) {
+        out.extend(B64.decode(blob.as_str()).ok().and_then(printable_text));
+    }
+    for blob in HEX_BLOB.find_iter(text).take(64) {
+        let bytes: Option<Vec<u8>> = (0..blob.as_str().len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&blob.as_str()[i..i + 2], 16).ok())
+            .collect();
+        out.extend(bytes.and_then(printable_text));
+    }
+    if PERCENT.is_match(text) {
+        out.push(percent_decode(text));
+    }
+    out
+}
+
+fn scan_chunk(text: &str, surface: TextSurface) -> TextScan {
     let meta = surface == TextSurface::Metadata;
     let mut hits = Vec::new();
 

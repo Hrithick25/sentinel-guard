@@ -24,11 +24,11 @@ pub fn load() -> Policy {
 
 pub fn save(policy: &Policy) -> Result<(), String> {
     let dir = paths::data_dir();
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    paths::create_private_dir(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("policy.json");
     let tmp = dir.join("policy.json.tmp");
     let text = serde_json::to_string_pretty(policy).map_err(|e| e.to_string())? + "\n";
-    fs::write(&tmp, text)
+    paths::write_private(&tmp, text.as_bytes())
         .and_then(|()| fs::rename(&tmp, &path))
         .map_err(|e| format!("{}: {e}", path.display()))
 }

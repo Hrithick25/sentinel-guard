@@ -20,13 +20,25 @@ pub struct State {
     /// server_id → tool → changed definition waiting for approval
     #[serde(default)]
     pub pending_pins: BTreeMap<String, BTreeMap<String, Pin>>,
+    /// Approval id → when it lapses (Unix ms). Replaces `approved_calls`, whose entries
+    /// had no expiry; old files still load and those entries are dropped.
     #[serde(default)]
-    pub approved_calls: Vec<String>,
+    pub grants: BTreeMap<String, u64>,
     #[serde(default)]
     pub pending_calls: Vec<PendingCall>,
     /// Server name → reason. A quarantined server is killed and not started again.
     #[serde(default)]
     pub quarantined: BTreeMap<String, String>,
+}
+
+/// How long an approved call may be retried.
+const GRANT_TTL_MS: u64 = 15 * 60 * 1000;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(u64::MAX) // a broken clock must not extend a grant
 }
 
 pub struct FileStore {
@@ -52,7 +64,7 @@ impl FileStore {
     /// Read-modify-write under the lock. Refuses to overwrite an unreadable file.
     pub fn update<T>(&self, f: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
         if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
+            crate::paths::create_private_dir(dir)?;
         }
         let lock = OpenOptions::new()
             .create(true)
@@ -67,7 +79,7 @@ impl FileStore {
             let out = f(&mut state);
             let tmp = self.path.with_extension("json.tmp");
             let text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
-            fs::write(&tmp, text)?;
+            crate::paths::write_private(&tmp, text.as_bytes())?;
             fs::rename(&tmp, &self.path)?;
             Ok(out)
         })();
@@ -80,9 +92,10 @@ impl FileStore {
         self.update(|s| {
             if let Some(pos) = s.pending_calls.iter().position(|c| c.approval_id == id) {
                 let call = s.pending_calls.remove(pos);
-                if !s.approved_calls.contains(&call.approval_id) {
-                    s.approved_calls.push(call.approval_id);
-                }
+                let now = now_ms();
+                s.grants.retain(|_, until| *until > now);
+                s.grants
+                    .insert(call.approval_id, now.saturating_add(GRANT_TTL_MS));
                 return Some(Approved::Call { tool: call.tool });
             }
             let (server_id, tool) = s.pending_pins.iter().find_map(|(server, tools)| {
@@ -165,9 +178,20 @@ impl Store for FileStore {
         }
     }
 
-    fn is_call_approved(&self, approval_id: &str) -> bool {
-        self.load()
-            .is_ok_and(|s| s.approved_calls.iter().any(|a| a == approval_id))
+    fn take_call_approval(&mut self, approval_id: &str) -> bool {
+        if !self
+            .load()
+            .is_ok_and(|s| s.grants.contains_key(approval_id))
+        {
+            return false;
+        }
+        // Authorization depends on the commit, never on an earlier unlocked read.
+        self.update(|s| {
+            s.grants
+                .remove(approval_id)
+                .is_some_and(|until| until > now_ms())
+        })
+        .unwrap_or(false)
     }
 
     fn set_pending_call(&mut self, call: PendingCall) {
@@ -183,5 +207,52 @@ impl Store for FileStore {
         if let Err(e) = res {
             eprintln!("[sentinel] could not record held call: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    #[test]
+    fn one_grant_survives_only_one_concurrent_retry() {
+        let path = std::env::temp_dir().join(format!(
+            "sentinel-approval-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        FileStore::new(&path)
+            .update(|s| s.grants.insert("one".into(), now_ms() + 60_000))
+            .expect("prepare");
+        let barrier = Arc::new(Barrier::new(6));
+        let workers: Vec<_> = (0..6)
+            .map(|_| {
+                let b = barrier.clone();
+                let mut store = FileStore::new(&path);
+                std::thread::spawn(move || {
+                    b.wait();
+                    store.take_call_approval("one")
+                })
+            })
+            .collect();
+        let grants = workers
+            .into_iter()
+            .map(|w| w.join().expect("worker"))
+            .filter(|granted| *granted)
+            .count();
+        assert_eq!(grants, 1);
+        assert!(!FileStore::new(&path).take_call_approval("one"));
+        FileStore::new(&path)
+            .update(|s| s.grants.insert("late".into(), now_ms() - 1))
+            .expect("prepare");
+        assert!(!FileStore::new(&path).take_call_approval("late"), "expired");
+        fs::write(&path, r#"{"approved_calls":["old"]}"#).expect("old file");
+        assert!(!FileStore::new(&path).take_call_approval("old"));
+        let _ = fs::remove_file(path.with_extension("lock"));
+        let _ = fs::remove_file(path);
     }
 }

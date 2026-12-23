@@ -127,12 +127,14 @@ fn quarantined_server_does_not_start() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("quarantined"));
-    let ok = Command::new(BIN)
+    // Lifting it needs a person at a terminal; a server cannot release itself.
+    let released = Command::new(BIN)
         .args(["release", "hostile"])
         .env("SENTINEL_HOME", &h)
+        .stdin(Stdio::null())
         .status()
         .unwrap();
-    assert!(ok.success());
+    assert!(!released.success());
 }
 
 #[test]

@@ -3,9 +3,11 @@ resolver = "2"
 members = [
     "crates/sentinel-proto",
     "crates/sentinel-engine",
+    "crates/sentinel-sdk",
     "crates/sentinel-ledger",
     "crates/sentinel-guard",
     "crates/sentinel-ml",
+    "sdk/standalone",
 ]
 
 [workspace.package]
@@ -19,6 +21,7 @@ repository = "https://github.com/sentinel-ai/sentinel-sdk"
 [workspace.dependencies]
 sentinel-proto = { path = "crates/sentinel-proto" }
 sentinel-engine = { path = "crates/sentinel-engine" }
+sentinel-sdk = { path = "crates/sentinel-sdk" }
 sentinel-ledger = { path = "crates/sentinel-ledger" }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: `sentinel install` rewrites users' MCP configs without reordering their keys.

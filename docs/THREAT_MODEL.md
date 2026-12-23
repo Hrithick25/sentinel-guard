@@ -1,5 +1,7 @@
 # SENTINEL Guard — Threat Model (v0)
 
+> **Historical Guard document.** See the [SDK architecture](SDK_ARCHITECTURE.md) for present priorities, implementation status and security limits.
+
 **Date:** 2026-12-09 · **Scope:** the local Guard (daemon, stdio shim, HTTP proxy, desktop app, CLI, local stores) as designed in `UPGRADE_PLAN_STANDALONE.md` §4. The Console and Gateway get their own models in Phase 4.
 **Method:** STRIDE per trust boundary. Each threat has an ID that later code, tests and ADRs reference, for example `TM-S2`.
 

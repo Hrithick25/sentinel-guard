@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.12,<2"]
+build-backend = "maturin"
+
+[project]
+name = "sentinel-action-sdk"
+version = "0.1.0"
+description = "Embedded SENTINEL agent inspection and client document release controls"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.maturin]
+python-source = "python"
+module-name = "sentinel_sdk._native"
+exclude = ["dist/**", "**/__pycache__/**", ".venv/**"]

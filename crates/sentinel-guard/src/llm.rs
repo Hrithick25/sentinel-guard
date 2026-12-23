@@ -378,7 +378,9 @@ impl Shared {
     fn check(&self, session: &str, server: &str, event: Value) -> Value {
         self.sessions
             .inspect(&json!({"session": session, "server": server, "event": event}))
-            .unwrap_or_else(|e| json!({"decision": "allow", "findings": [], "error": e}))
+            .unwrap_or_else(|_| json!({"decision":"deny","findings":[{
+                "rule":"INSPECTION-ERROR","decision":"deny","message":"could not inspect this event"
+            }]}))
     }
 
     fn inspect_request(&self, api: Api, session: &str, server: &str, body: &mut Value) {
@@ -391,6 +393,12 @@ impl Shared {
                     server,
                     json!({"type": "tools_list", "tools": defs}),
                 );
+                if v["decision"] == "deny" && v.get("blocked_tools").is_none() {
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.remove("tools");
+                        obj.remove("tool_choice");
+                    }
+                }
                 let blocked: Vec<String> = v
                     .get("blocked_tools")
                     .and_then(Value::as_array)
@@ -484,7 +492,7 @@ impl Shared {
             server,
             json!({"type": "tool_call", "tool": name, "arguments": args, "external_id": id}),
         );
-        let decision = v["decision"].as_str().unwrap_or("allow");
+        let decision = v["decision"].as_str().unwrap_or("deny");
         if decision == "hold" || decision == "deny" {
             let reasons: Vec<String> = v["findings"]
                 .as_array()
@@ -495,10 +503,12 @@ impl Shared {
                         .collect()
                 })
                 .unwrap_or_default();
-            let approve = v["approval_id"]
-                .as_str()
-                .map(|id| format!(" The user can approve it in the SENTINEL console (or `sentinel approve {id}`); then ask again."))
-                .unwrap_or_default();
+            // This text goes to the model, so it must not carry the approval id.
+            let approve = if v["approval_id"].is_string() {
+                " The user can review it in the SENTINEL console; then ask again."
+            } else {
+                ""
+            };
             Some(format!(
                 "[SENTINEL {decision} the call to {name}: {}.{approve}]",
                 reasons.join("; ")
