@@ -19,7 +19,7 @@ The first demo creates an email in memory and checks the parsed recipient and at
 
 ## Preview a batch without sending
 
-Compare planned sends with your own records and get a report. It needs no credentials and makes no network calls.
+Compare planned sends with your own records and get a report. With a local folder it needs no credentials and makes no network calls.
 
 ```sh
 python -m pip install "./sdk/standalone[pdf]"   # [pdf] adds PDF reading
@@ -40,7 +40,26 @@ python sdk/standalone/examples/preview.py       # the same on made-up data
 | `not checked` | The contents could not be fully read, for example a scan, a password or an unsupported type. |
 | `ok` | Nothing was found in the records or the readable text. It is not an approval to send. |
 
-Contents are read from PDF, DOCX, CSV and TXT. Text inside images is not read. The command exits with 0 when every job is `ok`, 1 when any is not and 2 when the inputs are invalid. In your own code use `load_clients`, `extract` and `other_clients`, before you call `authorize`.
+Contents are read from PDF, DOCX, CSV and TXT. Text inside images is not read. The command exits with 0 when every job is `ok`, 1 when any is not and 2 when the inputs are invalid. ### Documents in SharePoint or OneDrive for Business
+
+Pass the folder's address instead of a path. Your browser opens for sign-in. Sentinel can then read what you can read, for about an hour. It cannot change, share or send anything, and it stores no password or token.
+
+```sh
+sentinel-release preview --jobs jobs.csv --clients clients.csv --out report.html \
+  --documents "https://contoso.sharepoint.com/sites/Reports/Shared Documents/Clients" \
+  --app-id <application-id> --tenant contoso.com
+```
+
+Set up once, by a Microsoft 365 administrator, in the Microsoft Entra admin center:
+
+1. Under **App registrations**, choose **New registration**, accounts in this organization only.
+2. Add the platform **Mobile and desktop applications** with the redirect address `http://localhost`.
+3. Under **API permissions**, add the delegated Microsoft Graph permission `Sites.Read.All` and nothing else. Grant admin consent if your organization requires it.
+4. Use the **Application (client) ID** as `--app-id`. No client secret is needed.
+
+Open the folder in the browser and copy the address bar, not a sharing link. This connector is tested against simulated Microsoft replies, not yet a live tenant.
+
+In your own code use `load_clients`, `extract` and `other_clients`, before you call `authorize`.
 
 ## Inspect tools in an existing agent
 

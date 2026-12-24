@@ -16,7 +16,7 @@ edition = "2021"
 # 1.89: std::fs::File::lock (ledger and pin files are shared by several proxy processes)
 rust-version = "1.89"
 license = "MIT"
-repository = "https://github.com/sentinel-ai/sentinel-sdk"
+repository = "https://github.com/Hrithick25/sentinel-guard"
 
 [workspace.dependencies]
 sentinel-proto = { path = "crates/sentinel-proto" }

@@ -2,10 +2,11 @@
 
 Sentinel inspects AI agent tool calls and results. Its new standalone SDK also checks a specific business action. An agent can request a client report by reference. The host verifies the job, recipient and exact file version before a trusted adapter receives the bytes. A persistent journal prevents a second attempt on the same job.
 
-**Status • developer prototype.** The first target is recurring client reports for independent professionals and small teams. The package includes `sentinel-release preview`, which checks a batch of planned sends against your records and looks for other clients' details inside the files. It sends nothing. A hosted service, enterprise identity and live delivery connectors remain proposed.
+**Status • developer prototype.** The first target is recurring client reports for independent professionals and small teams. The package includes `sentinel-release preview`, which checks a batch of planned sends against your records and looks for other clients' details inside the files. Documents can be in a local folder, SharePoint or OneDrive for Business. It sends nothing. A hosted service, enterprise identity and live delivery connectors remain proposed.
 
 - [SDK architecture, trust boundaries and migration](docs/SDK_ARCHITECTURE.md)
 - [Local verification and limits](docs/SDK_VALIDATION.md)
+- [Downloads](https://github.com/Hrithick25/sentinel-guard/releases) for Windows, Linux and macOS
 - [Preview a batch of reports](sdk/standalone/README.md#preview-a-batch-without-sending)
 - [Standalone Python API and build instructions](sdk/standalone/README.md)
 

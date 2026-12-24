@@ -1,6 +1,7 @@
 """sentinel-release preview: compare a batch of planned sends with your own records.
 
-Reads files, writes one report. Sends nothing and needs no credentials or network.
+Reads files, writes one report and sends nothing. With a local folder it needs no
+credentials or network. A SharePoint folder is read with your own sign-in.
 """
 
 from __future__ import annotations
@@ -9,14 +10,17 @@ import argparse
 import csv
 import hashlib
 import io
+import os
 import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
+from typing import Protocol
 
 from .content import MAX_FILE, Client, extract, load_clients, mentions, other_clients, read_table
+from .sharepoint import SharePointFolder, Unavailable, sign_in
 
 #: Worst first. A job takes the worst status of its notes.
 STATUSES = ("mismatch", "review", "not checked", "ok")
@@ -36,9 +40,32 @@ class Row:
         return min((s for s, _ in self.notes), key=STATUSES.index, default="ok")
 
 
-def check(jobs: list[dict[str, str]], clients: dict[str, Client], documents: Path) -> list[Row]:
+class Documents(Protocol):
+    def read(self, file: str) -> tuple[str, str, bytes]:
+        """Owner folder ("" if none), file name and bytes, or raise Unavailable."""
+
+
+class LocalFolder:
+    def __init__(self, root: Path) -> None:
+        self._root = root.resolve(strict=True)
+
+    def read(self, file: str) -> tuple[str, str, bytes]:
+        try:
+            path = (self._root / file).resolve(strict=True)
+            if not file or not path.is_file():
+                raise FileNotFoundError
+            if not path.is_relative_to(self._root):
+                raise Unavailable("mismatch", "The file is outside the documents folder.")
+            if path.stat().st_size > MAX_FILE:
+                raise Unavailable("not checked", "The file is larger than 50 MB.")
+            owner = path.relative_to(self._root).parts[0] if path.parent != self._root else ""
+            return owner, path.name, path.read_bytes()
+        except (OSError, ValueError):
+            raise Unavailable("mismatch", "The file could not be opened.") from None
+
+
+def check(jobs: list[dict[str, str]], clients: dict[str, Client], documents: Documents) -> list[Row]:
     """documents holds one folder per client ID. The folder says who owns the file."""
-    root = documents.resolve(strict=True)
     by_email: dict[str, set[str]] = {}
     for c in clients.values():
         for address in c.emails:
@@ -62,22 +89,12 @@ def check(jobs: list[dict[str, str]], clients: dict[str, Client], documents: Pat
             note("mismatch", f"The recipient belongs to {', '.join(sorted(owners))}." if owners
                  else "The recipient is not listed for this client.")
         try:
-            path = (root / row.file).resolve(strict=True)
-            if not row.file or not path.is_file():
-                raise FileNotFoundError
-            if not path.is_relative_to(root):
-                note("mismatch", "The file is outside the documents folder.")
-                continue
-            if path.stat().st_size > MAX_FILE:
-                note("not checked", "The file is larger than 50 MB.")
-                continue
-            content = path.read_bytes()
-        except (OSError, ValueError):
-            note("mismatch", "The file could not be opened.")
+            folder, name, content = documents.read(row.file)
+        except Unavailable as problem:
+            note(problem.status, problem.text)
             continue
         # Bind later approvals to these exact bytes.
         row.sha256 = hashlib.sha256(content).hexdigest()
-        folder = path.relative_to(root).parts[0] if path.parent != root else ""
         if folder not in clients:
             note("review", "The file is not in a client's folder, so its owner is unknown.")
         elif folder != row.client:
@@ -85,7 +102,7 @@ def check(jobs: list[dict[str, str]], clients: dict[str, Client], documents: Pat
         if folder == row.client or folder not in clients:
             # A job already caught using another's file must not cast doubt on that one.
             used_by.setdefault(row.sha256, set()).add(row.client)
-        found = extract(content, path.name)
+        found = extract(content, name)
         if known:
             for other, kinds in other_clients(found.text, row.client, clients).items():
                 note("review", f"The file mentions {other} ({', '.join(kinds)}).")
@@ -155,16 +172,27 @@ def main(argv: list[str] | None = None) -> int:
     p = commands.add_parser("preview", help="write a mismatch report; sends nothing")
     p.add_argument("--jobs", type=Path, required=True, help="CSV: job, client, to, file")
     p.add_argument("--clients", type=Path, required=True, help="CSV: client, kind, value")
-    p.add_argument("--documents", type=Path, required=True, help="folder with one subfolder per client ID")
+    p.add_argument("--documents", required=True,
+                   help="folder with one subfolder per client ID, or its https://<company>.sharepoint.com address")
+    p.add_argument("--app-id", default=os.environ.get("SENTINEL_MS_APP_ID"),
+                   help="SharePoint only: your app registration's ID (or SENTINEL_MS_APP_ID)")
+    p.add_argument("--tenant", default=os.environ.get("SENTINEL_MS_TENANT", "organizations"),
+                   help="SharePoint only: your Microsoft 365 tenant ID or domain (or SENTINEL_MS_TENANT)")
     p.add_argument("--out", type=Path, required=True, help="report to write, .html or .csv")
     args = parser.parse_args(argv)
     if args.out.suffix.lower() not in (".html", ".csv"):
         parser.error("--out must end in .html or .csv")
+    online = args.documents.lower().startswith(("https://", "http://"))
+    if online and not args.app_id:
+        parser.error("a SharePoint folder needs --app-id")
     try:
         jobs = [row for _, row in read_table(args.jobs, ("job", "client", "to", "file"))]
         if not jobs:
             raise ValueError(f"{args.jobs}: no jobs")
-        rows = check(jobs, load_clients(args.clients), args.documents)
+        clients = load_clients(args.clients)  # before asking anyone to sign in
+        documents = (SharePointFolder(args.documents, sign_in(args.app_id, args.tenant)) if online
+                     else LocalFolder(Path(args.documents)))
+        rows = check(jobs, clients, documents)
         text = to_csv(rows) if args.out.suffix.lower() == ".csv" else to_html(rows)
         # The BOM lets Excel read accented names in a CSV.
         args.out.write_text(text, encoding="utf-8-sig" if args.out.suffix.lower() == ".csv" else "utf-8", newline="")
