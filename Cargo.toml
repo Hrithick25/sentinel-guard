@@ -3,9 +3,11 @@ resolver = "2"
 members = [
     "crates/sentinel-proto",
     "crates/sentinel-engine",
+    "crates/sentinel-sdk",
     "crates/sentinel-ledger",
     "crates/sentinel-guard",
     "crates/sentinel-ml",
+    "sdk/standalone",
 ]
 
 [workspace.package]
@@ -14,11 +16,12 @@ edition = "2021"
 # 1.89: std::fs::File::lock (ledger and pin files are shared by several proxy processes)
 rust-version = "1.89"
 license = "MIT"
-repository = "https://github.com/sentinel-ai/sentinel-sdk"
+repository = "https://github.com/Hrithick25/sentinel-guard"
 
 [workspace.dependencies]
 sentinel-proto = { path = "crates/sentinel-proto" }
 sentinel-engine = { path = "crates/sentinel-engine" }
+sentinel-sdk = { path = "crates/sentinel-sdk" }
 sentinel-ledger = { path = "crates/sentinel-ledger" }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: `sentinel install` rewrites users' MCP configs without reordering their keys.

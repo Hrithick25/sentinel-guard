@@ -1,46 +1,56 @@
-# SENTINEL
+# Sentinel
 
-Runtime security for AI agents: an MCP-aware guard that catches tool poisoning, rug pulls,
-cross-server shadowing, indirect prompt injection and data exfiltration before they cause damage.
+Sentinel inspects AI agent tool calls and results. Its new standalone SDK also checks a specific business action. An agent can request a client report by reference. The host verifies the job, recipient and exact file version before a trusted adapter receives the bytes. A persistent journal prevents a second attempt on the same job.
 
-> **Status: Phase 3 of the 2.0 rebuild.** Phase 3 added:
-> - trajectory analytics;
-> - a local web console with an HTTP API and a Python SDK;
-> - an LLM API proxy;
-> - a sandbox manager with quarantine;
-> - benchmark v1.
->
-> Where to read more:
-> - **Start here:** [`docs/PLATFORM_OVERVIEW.md`](docs/PLATFORM_OVERVIEW.md): brief, architecture, components, use cases, market.
-> - **Results:** [`docs/BENCHMARK_V1.md`](docs/BENCHMARK_V1.md), including its main caveat: the only blind test found 32% of attacks.
-> - **Plan:** [`docs/UPGRADE_PLAN_STANDALONE.md`](docs/UPGRADE_PLAN_STANDALONE.md).
-> - **Phase reports:** [`PHASE1_REPORT.md`](docs/PHASE1_REPORT.md), [`PHASE2_REPORT.md`](docs/PHASE2_REPORT.md).
-> The 1.x Python package (`sentinel/`) is frozen; see [`docs/BASELINE_REVIEW.md`](docs/BASELINE_REVIEW.md).
+**Status • developer prototype.** The first target is recurring client reports for independent professionals and small teams. The package includes `sentinel-release preview`, which checks a batch of planned sends against your records and looks for other clients' details inside the files. Documents can be in a local folder, SharePoint or OneDrive for Business. It sends nothing. A hosted service, enterprise identity and live delivery connectors remain proposed.
+
+- [SDK architecture, trust boundaries and migration](docs/SDK_ARCHITECTURE.md)
+- [Local verification and limits](docs/SDK_VALIDATION.md)
+- [Downloads](https://github.com/Hrithick25/sentinel-guard/releases) for Windows, Linux and macOS
+- [Preview a batch of reports](sdk/standalone/README.md#preview-a-batch-without-sending)
+- [Standalone Python API and build instructions](sdk/standalone/README.md)
+
+## Run the standalone SDK
+
+Build from the repository root with Rust 1.89+ and CPython 3.10+, or install a matching wheel. The wheel embeds the Rust engine. No console, API token or model is required.
+
+```sh
+python -m pip install ./sdk/standalone
+python sdk/standalone/examples/replay.py
+python sdk/standalone/examples/check_clients.py
+```
+
+The examples run locally. The first compares ordinary call inspection with job-specific checks. The second crosses ten jobs, contacts and documents. See [the SDK guide](sdk/standalone/README.md) for the trusted resolver and adapter contract.
+
+| Need | Entry point |
+|---|---|
+| In-process Python checks and optional document releases | [sentinel_sdk](sdk/standalone), distribution sentinel-action-sdk |
+| Embedded Rust inspection | [sentinel_sdk::Session](crates/sentinel-sdk/src/lib.rs) |
+| HTTP inspection and local administration | [sentinel_guard.Client](sdk/python), requires `sentinel ui` |
+| MCP wrapping, sandbox, console or model API proxy | [Sentinel Guard](crates/sentinel-guard) below |
+
+The Guard's [Phase 3 overview](docs/PLATFORM_OVERVIEW.md) and [original roadmap](docs/UPGRADE_PLAN_STANDALONE.md) are historical. [Benchmark v1](docs/BENCHMARK_V1.md) reports only 32.2% recall in the one blind Phase 1 test. The old root [Python package](docs/BASELINE_REVIEW.md) remains frozen.
 
 ## What the Guard does
 
 `sentinel` sits between an MCP client (Claude Desktop, Claude Code, Cursor, VS Code, Windsurf)
-and each local MCP server, and inspects every JSON-RPC message in both directions:
+and a local MCP server. It inspects traffic in both directions. Wrappers started for the same client share one taint history, so an injection read through one server holds sends through another. Tool-name collisions and call loops are still checked per server.
 
 | Traffic | What happens |
 |---|---|
 | `tools/list` | Poisoned tool descriptions and schemas, look-alike or colliding tool names and descriptions that steer another server's tools are **removed** from the list. Every accepted tool is pinned (SHA-256 of its canonical definition); a later change is **held** until you approve it (rug pull). |
-| `tools/call` | Pipe-to-shell, reverse shells and cloud-metadata SSRF are **denied**; secrets in arguments, `rm -rf ~`, force pushes, secret paths, path traversal and private-network URLs are **held** for approval. The client receives a JSON-RPC error explaining why. |
+| `tools/call` | Pipe-to-shell, reverse shells and cloud-metadata SSRF are **denied**; secrets in arguments, `rm -rf ~`, force pushes, secret paths, path traversal and private-network URLs can be **held** depending on the preset. The client receives a JSON-RPC error explaining why. |
 | Tool results, resources, prompts, sampling | Indirect prompt injection (including hidden, encoded, homoglyph and multilingual forms) is **flagged**. The result is delivered, but the session remembers what came in: untrusted content, private data, credentials, and the addresses untrusted content named. |
 | Calls that can send data out | **Session taint** (the "lethal trifecta"): a credential seen earlier is **denied** from leaving; a call after a detected injection, a call carrying private data while untrusted content is in the session, or a send to an address that untrusted content asked for is **held**. This catches injections the scanner misses, because it watches where data goes, not how the request was worded. |
+| Whole session | Repeated calls, retry storms, bursts, unusual arguments and risky memory writes can trigger flags or holds. |
 
-| The whole session | **Trajectory**:
-- the same call repeated (loop) and calls to a tool that keeps failing (retry storm) are flagged, then held;
-- bursts faster than a supervised agent are held;
-- instruction-shaped writes to long-term memory, or any memory write after an injection (OWASP ASI06), are held;
-- argument names a tool never used before are flagged. |
+Guard attempts to write an HMAC-chained audit record for every call. Inspection can continue if the ledger is unavailable. `sentinel verify` also detects missing newest records; set `SENTINEL_AUDIT_HEAD` to a path under separate control so one person cannot edit both files.
 
-Every decision is written to a tamper-evident audit log (HMAC hash chain).
+A tool name does not always show that it sends data. State it in `policy.json`: `"tool_capabilities": {"record_merge": ["egress"]}`. `"require_registered": true` refuses tools the server never listed.
 
-The same engine is available three ways:
-- **MCP:** `sentinel run` wraps each stdio server; `--sandbox` contains it.
-- **Model APIs:** `sentinel llm-proxy` checks tool calls in Anthropic and OpenAI responses.
-- **Your own code:** the Python SDK in [`sdk/python`](sdk/python) talks to the local API that `sentinel ui` serves.
+**Limit:** a program with free use of your user account can edit Sentinel's files directly. The terminal check and command rules stop an agent from casually approving itself. Run untrusted servers with `--sandbox`, or run the Guard as a different user, for a real boundary. The embedded package uses a separate, local SQLite journal for document release attempts.
+
+`sentinel llm-proxy` checks supported Anthropic Messages and OpenAI Chat Completions tool traffic. Other endpoints such as OpenAI Responses can pass through uninspected. Use an explicit `x-sentinel-session` value per conversation. Check the actual tool executor when a provider or client can bypass the proxy.
 
 ## Use
 
@@ -51,8 +61,9 @@ sentinel scan                    # audit MCP client configs: unprotected servers
 sentinel install                 # show which servers would be wrapped (dry run)
 sentinel install --apply         # wrap them (a backup of each config is kept); restart the client
 sentinel pending                 # held calls and changed tools waiting for you
-sentinel approve <id>            # allow that exact call, or accept that tool change
-sentinel ui                      # web console + HTTP API on 127.0.0.1:47615 (token in the printed address)
+sentinel approve <id>            # allow one retry in that session within 15 minutes, or accept a tool change
+sentinel ui                      # web console + HTTP API on 127.0.0.1:47615 (admin address, printed only on a terminal)
+# approve, release, uninstall --apply and policy changes ask for confirmation in a real terminal
 sentinel policy --preset strict  # developer (default), strict or enterprise
 sentinel policy --mode shadow    # decide and log, block nothing (try it out first)
 sentinel policy --allow-host "*.internal.example"   # hosts calls may always reach
@@ -72,7 +83,7 @@ sentinel llm-proxy               # then ANTHROPIC_BASE_URL=http://127.0.0.1:4761
                                  # or   OPENAI_BASE_URL=http://127.0.0.1:47616/v1
 ```
 
-From Python (see [`sdk/python/README.md`](sdk/python/README.md)):
+From the existing HTTP client (see [`sdk/python/README.md`](sdk/python/README.md)):
 
 ```python
 from sentinel_guard import Client
@@ -105,21 +116,16 @@ in `$SENTINEL_HOME`, else `%LOCALAPPDATA%\Sentinel`, `~/Library/Application Supp
 | `crates/sentinel-proto` | MCP / JSON-RPC parsing and the canonical `AgentEvent` every stage uses | Phase 0 |
 | `crates/sentinel-engine` | Deterministic detection (text scanner, shadowing, pins, argument guards), tool capability labels, session taint, trajectory analytics, policy presets | Phase 1–3 |
 | `crates/sentinel-ledger` | Append-only HMAC-chained audit log, safe across processes | Phase 1 |
-| `crates/sentinel-guard` | The `sentinel` binary (Phase 1–3):
-- stdio proxy;
-- sandbox and quarantine;
-- install and scan;
-- policy and approvals;
-- web console and HTTP API;
-- LLM API proxy;
-- corpus replay. | Phase 1–3 |
+| `crates/sentinel-guard` | CLI, stdio and model proxies, sandbox, console, approvals and replay | Phase 1–3 |
+| `crates/sentinel-sdk` | Shared Rust session API for embedded and hosted inspection | Current |
+| `sdk/standalone` | Python wheel, native bindings, document release checks and offline demos | Prototype |
 | `crates/sentinel-ml`, `ml/` | Experimental injection classifier (ONNX, off by default) and its training pipeline | Phase 2 |
 | `sdk/python` | Python SDK for the local API (standard library only) | Phase 3 |
 | `schemas/agent_event.schema.json` | JSON Schema generated from `sentinel-proto` | Phase 0 |
 | `eval/` | Corpora: v0 (1,323 cases), h1 holdout (340), s1 sessions (80), s2 trajectory sessions (40); harness, reports, gates | Phase 0–3 |
 | `docs/THREAT_MODEL.md` | STRIDE threat model of the Guard itself | Phase 0 |
 | `sentinel/` | 1.x Python package (reference oracle) | Frozen |
-| Remote-MCP gateway, team console, Cedar policies, WASM detector SDK | Planned | Phase 4 |
+| Fleet console, gateway and general plugin system | Deferred pending pilot evidence | Proposed |
 
 ## Develop
 
@@ -133,7 +139,8 @@ python eval/corpus/generate.py --check
 python -m unittest discover -s eval/tests -v
 python eval/run_eval.py --out eval/reports/latest.md --gate sentinel_guard   # needs the release build
 python eval/sessions_eval.py --gate developer                               # s1; add --corpus eval/corpus/s2
-python -m unittest discover -s sdk/python/tests                             # SDK against the real binary
+python -m unittest discover -s sdk/python/tests                             # HTTP client against the real binary
+python -m unittest discover -s sdk/standalone/tests                         # install the embedded package first
 ```
 
 On Windows with the GNU toolchain, avoid dependencies that need a C compiler or `dlltool`

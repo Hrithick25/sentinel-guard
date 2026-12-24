@@ -18,8 +18,11 @@
 //! cover Phase 2, and a typed policy language is worth adding once fleet policies
 //! (Phase 4) need conditions this file format cannot express.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
+use crate::capability::{Capabilities, Capability};
 use crate::taint::TaintSignal;
 use crate::verdict::{Decision, Finding, Severity, Surface, Verdict};
 
@@ -63,6 +66,13 @@ pub struct Policy {
     pub allow_hosts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Override>,
+    /// What a tool can do, stated by the user instead of guessed from its name:
+    /// `{"record_merge": ["egress"]}`. Applies to that tool name on any server.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_capabilities: BTreeMap<String, Vec<Capability>>,
+    /// Refuse calls to tools that were never listed or registered in this session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_registered: bool,
 }
 
 impl Policy {
@@ -71,6 +81,12 @@ impl Policy {
             preset,
             ..Self::default()
         }
+    }
+
+    pub fn declared_capabilities(&self, tool: &str) -> Option<Capabilities> {
+        self.tool_capabilities
+            .get(tool)
+            .map(|c| Capabilities::from_declared(c))
     }
 
     pub fn host_allowed(&self, host: &str) -> bool {

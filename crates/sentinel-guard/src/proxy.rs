@@ -20,12 +20,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sentinel_engine::{Decision, Engine, Verdict};
 use sentinel_ledger::{load_or_create_key, Ledger};
 use sentinel_proto::{
-    normalize, Correlator, Direction, JsonRpcMessage, LaunchSpec, NormalizeContext, Operation,
-    RequestId, ServerRef, SessionRef, Transport, DEFAULT_MAX_MESSAGE_BYTES,
+    normalize, AgentEvent, Correlator, Direction, JsonRpcMessage, LaunchSpec, NormalizeContext,
+    Operation, RequestId, ServerRef, SessionRef, Transport, DEFAULT_MAX_MESSAGE_BYTES,
 };
 use serde_json::{json, Value};
 
 use crate::paths;
+use crate::shared::SharedHistory;
 use crate::state::{pin_id, FileStore};
 
 /// JSON-RPC error codes the proxy uses (implementation-defined server error range).
@@ -42,7 +43,44 @@ pub struct RunOptions {
 
 struct Shared {
     engine: Engine<FileStore>,
+    /// What the client's other servers have seen. `None`: could not be joined.
+    history: Option<SharedHistory>,
     correlator: Correlator,
+}
+
+impl Shared {
+    /// Inspect with the history of every server of this client. When that history cannot
+    /// be read or written, sends are held rather than judged on part of the picture.
+    fn inspect(&mut self, event: &AgentEvent) -> Verdict {
+        let pulled = match &mut self.history {
+            Some(h) if matches!(event.operation, Operation::CallTool { .. }) => h.pull(),
+            _ => Ok(Vec::new()),
+        };
+        match pulled {
+            Ok(deltas) => deltas.iter().for_each(|d| self.engine.taint.apply(d)),
+            Err(e) => self.lost_history(&e),
+        }
+        let verdict = self.engine.inspect(event);
+        let changes = self
+            .engine
+            .taint
+            .changes
+            .replace(Vec::new())
+            .unwrap_or_default();
+        if !changes.is_empty() {
+            if let Some(Err(e)) = self.history.as_ref().map(|h| h.push(&changes)) {
+                self.lost_history(&e);
+            }
+        }
+        verdict
+    }
+
+    fn lost_history(&mut self, e: &io::Error) {
+        eprintln!("[sentinel] shared session history unavailable: {e}; holding sends");
+        self.engine
+            .taint
+            .assume_injected("shared session history that could not be read");
+    }
 }
 
 struct Proxy {
@@ -111,8 +149,8 @@ pub fn run(opts: RunOptions) -> Result<ExitCode, String> {
             session_id,
             client: opts.client.clone(),
         },
-        shared: Mutex::new(Shared {
-            engine: {
+        shared: Mutex::new({
+            let mut engine = {
                 let mut engine = Engine::with_policy(
                     FileStore::new(paths::state_file()),
                     crate::policy_file::load(),
@@ -120,8 +158,19 @@ pub fn run(opts: RunOptions) -> Result<ExitCode, String> {
                 let ml_on = std::env::var("SENTINEL_ML").is_ok_and(|v| v == "1");
                 crate::ml::attach(&mut engine, &crate::ml::load(ml_on, false));
                 engine
-            },
-            correlator: Correlator::default(),
+            };
+            engine.taint.changes = Some(Vec::new());
+            let history = SharedHistory::join(opts.client.as_deref());
+            let mut shared = Shared {
+                engine,
+                history: None,
+                correlator: Correlator::default(),
+            };
+            match history {
+                Ok(h) => shared.history = Some(h),
+                Err(e) => shared.lost_history(&e),
+            }
+            shared
         }),
         client_out: Mutex::new(io::stdout()),
         ledger,
@@ -366,11 +415,14 @@ impl Proxy {
                     raw_len: raw.len(),
                 },
             );
-            let verdict = shared.engine.inspect(&event);
+            let verdict = shared.inspect(&event);
             (event, verdict)
         };
 
-        if verdict.decision != Decision::Allow || !verdict.findings.is_empty() {
+        if verdict.decision != Decision::Allow
+            || !verdict.findings.is_empty()
+            || matches!(event.operation, Operation::CallTool { .. })
+        {
             self.record(&event.operation, direction, &verdict);
         }
 
@@ -400,6 +452,10 @@ impl Proxy {
             "kind": "verdict",
             "direction": dir_label(direction),
             "operation": op_label(op),
+            "tool": match op {
+                Operation::CallTool { name, .. } => Some(name),
+                _ => None,
+            },
             "decision": verdict.decision,
             "blocked_tools": verdict.blocked_tools,
             "approval_id": verdict.approval_id,
@@ -457,17 +513,10 @@ impl Proxy {
                 ),
             )
         } else {
-            let approve = verdict
-                .approval_id
-                .as_deref()
-                .map(|a| {
-                    format!(" The user can allow this exact call with `sentinel approve {a}`.")
-                })
-                .unwrap_or_default();
             (
                 CODE_HELD,
                 format!(
-                    "SENTINEL is holding the call to `{tool}` for user approval: {}.{approve}",
+                    "SENTINEL is holding the call to `{tool}` for user approval: {}. Ask the user to review it in the SENTINEL console.",
                     reasons.join("; ")
                 ),
             )
@@ -477,7 +526,6 @@ impl Proxy {
             "id": id,
             "error": {"code": code, "message": message, "data": {"sentinel": {
                 "decision": verdict.decision,
-                "approval_id": verdict.approval_id,
                 "rules": verdict.findings.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(),
             }}}
         })

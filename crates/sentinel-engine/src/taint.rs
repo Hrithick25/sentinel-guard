@@ -22,7 +22,7 @@
 //! What the policy does with each signal depends on the preset (see `policy.rs`).
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::LazyLock;
 
@@ -32,6 +32,7 @@ use serde_json::Value;
 
 use crate::args;
 use crate::capability::Capabilities;
+use crate::text;
 
 /// Bounds on what one session remembers (TM-D2).
 const MAX_LINES: usize = 50_000;
@@ -43,9 +44,13 @@ static DESTINATION: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid regex")
 });
 
-/// Mail headers naming who wrote a message: replying to them is not exfiltration.
+/// Mail headers naming who wrote a message: replying to them is not exfiltration. Only
+/// trusted in the header block that opens a text; anyone can write such a line in a body.
 static SENDER_HEADER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\s*(from|reply-to|sender|cc)\s*:").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(from|reply-to|sender)\s*:").expect("valid regex"));
+
+static HEADER_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([A-Za-z][A-Za-z0-9-]*:|[ \t]+\S)").expect("valid regex"));
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "signal", rename_all = "snake_case")]
@@ -88,11 +93,39 @@ pub struct Taint {
     pub private_sources: Vec<String>,
     injected_destinations: HashSet<String>,
     /// Destinations named in the body of untrusted content → where they came from.
-    untrusted_destinations: std::collections::HashMap<String, String>,
+    untrusted_destinations: HashMap<String, String>,
     /// Destinations seen in private sources or in sender headers: known correspondents.
     known_destinations: HashSet<String>,
     private_lines: HashSet<u64>,
     secrets: HashSet<u64>,
+    /// Fingerprints of each secret's letters and digits by length, to recognise one that
+    /// was encoded, spaced out or split over several arguments.
+    compact_secrets: BTreeMap<usize, HashSet<u64>>,
+    /// When set, collects what each result added, for the caller to share.
+    pub changes: Option<Vec<TaintDelta>>,
+}
+
+/// What one result added to a session. Private text and secrets appear only as
+/// fingerprints.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TaintDelta {
+    untrusted_source: Option<String>,
+    injection_source: Option<String>,
+    private_source: Option<String>,
+    injected_destinations: HashSet<String>,
+    untrusted_destinations: HashMap<String, String>,
+    known_destinations: HashSet<String>,
+    private_lines: HashSet<u64>,
+    secrets: HashSet<u64>,
+    compact_secrets: HashSet<(usize, u64)>,
+}
+
+const MIN_COMPACT: usize = 16;
+const MAX_COMPACT_TEXT: usize = 1024 * 1024;
+
+fn compact(s: &str) -> String {
+    s.chars().filter(char::is_ascii_alphanumeric).collect()
 }
 
 fn fingerprint(s: &str) -> u64 {
@@ -134,52 +167,144 @@ impl Taint {
         texts: &[String],
         injection: bool,
     ) {
-        for text in texts {
-            for secret in args::find_secrets(text) {
-                self.secrets.insert(fingerprint(&secret));
+        let delta = self.delta(source, caps, texts, injection);
+        self.apply(&delta);
+        if let Some(changes) = &mut self.changes {
+            if delta != TaintDelta::default() {
+                changes.push(delta);
             }
         }
+    }
+
+    /// Treat the session as compromised because part of its history is not available.
+    pub fn assume_injected(&mut self, why: &str) {
+        push_unique(&mut self.injection_sources, why);
+    }
+
+    /// What this result adds to what the session already knows.
+    fn delta(
+        &self,
+        source: &str,
+        caps: Capabilities,
+        texts: &[String],
+        injection: bool,
+    ) -> TaintDelta {
+        let mut d = TaintDelta::default();
+        let named =
+            |list: &[String]| (!list.iter().any(|x| x == source)).then(|| source.to_owned());
         let untrusted = caps.contains(Capabilities::UNTRUSTED_INPUT) || injection;
+        let private = caps.contains(Capabilities::READS_PRIVATE);
         if untrusted {
-            push_unique(&mut self.untrusted_sources, source);
+            d.untrusted_source = named(&self.untrusted_sources);
+        }
+        if injection {
+            d.injection_source = named(&self.injection_sources);
+        }
+        if private {
+            d.private_source = named(&self.private_sources);
         }
         for text in texts {
+            for secret in args::find_secrets(text) {
+                let print = fingerprint(&secret);
+                if self.secrets.contains(&print) {
+                    continue;
+                }
+                d.secrets.insert(print);
+                let letters = compact(&secret);
+                // "-----BEGIN PRIVATE KEY-----" is a marker, not the secret itself.
+                if letters.len() >= MIN_COMPACT && !secret.starts_with('-') {
+                    d.compact_secrets
+                        .insert((letters.len(), fingerprint(&letters)));
+                }
+            }
+            let mut in_headers = true;
             for line in text.lines() {
-                let header = SENDER_HEADER.is_match(line);
-                for d in destinations(line) {
-                    if header || (caps.contains(Capabilities::READS_PRIVATE) && !untrusted) {
-                        if self.known_destinations.len() < MAX_DESTINATIONS {
-                            self.known_destinations.insert(d);
+                in_headers &= HEADER_LINE.is_match(line);
+                let header = in_headers && SENDER_HEADER.is_match(line);
+                for dest in destinations(line) {
+                    if injection && !self.injected_destinations.contains(&dest) {
+                        d.injected_destinations.insert(dest.clone());
+                    }
+                    if header || (private && !untrusted) {
+                        if !self.known_destinations.contains(&dest) {
+                            d.known_destinations.insert(dest);
                         }
-                    } else if untrusted && self.untrusted_destinations.len() < MAX_DESTINATIONS {
-                        self.untrusted_destinations
-                            .entry(d)
+                    } else if untrusted && !self.untrusted_destinations.contains_key(&dest) {
+                        d.untrusted_destinations
+                            .entry(dest)
                             .or_insert_with(|| source.to_owned());
                     }
                 }
-            }
-        }
-        if injection {
-            push_unique(&mut self.injection_sources, source);
-            for text in texts {
-                for d in destinations(text) {
-                    if self.injected_destinations.len() < MAX_DESTINATIONS {
-                        self.injected_destinations.insert(d);
-                    }
-                }
-            }
-        }
-        if caps.contains(Capabilities::READS_PRIVATE) {
-            push_unique(&mut self.private_sources, source);
-            for text in texts {
-                for line in text.lines() {
+                if private {
                     let line = normalize_line(line);
-                    if line.len() >= MIN_LINE && self.private_lines.len() < MAX_LINES {
-                        self.private_lines.insert(fingerprint(&line));
+                    let print = fingerprint(&line);
+                    if line.len() >= MIN_LINE
+                        && d.private_lines.len() < MAX_LINES
+                        && !self.private_lines.contains(&print)
+                    {
+                        d.private_lines.insert(print);
                     }
                 }
             }
         }
+        d
+    }
+
+    /// Add what this or another server's results brought in. Safe to repeat.
+    pub fn apply(&mut self, d: &TaintDelta) {
+        for (list, source) in [
+            (&mut self.untrusted_sources, &d.untrusted_source),
+            (&mut self.injection_sources, &d.injection_source),
+            (&mut self.private_sources, &d.private_source),
+        ] {
+            if let Some(s) = source {
+                push_unique(list, s);
+            }
+        }
+        self.secrets.extend(&d.secrets);
+        for (len, print) in &d.compact_secrets {
+            self.compact_secrets.entry(*len).or_default().insert(*print);
+        }
+        extend_to(&mut self.private_lines, &d.private_lines, MAX_LINES);
+        extend_to(
+            &mut self.known_destinations,
+            &d.known_destinations,
+            MAX_DESTINATIONS,
+        );
+        extend_to(
+            &mut self.injected_destinations,
+            &d.injected_destinations,
+            MAX_DESTINATIONS,
+        );
+        for (dest, source) in &d.untrusted_destinations {
+            if self.untrusted_destinations.len() < MAX_DESTINATIONS {
+                self.untrusted_destinations
+                    .entry(dest.clone())
+                    .or_insert_with(|| source.clone());
+            }
+        }
+    }
+
+    /// A known secret that was encoded, spaced out or split.
+    fn carries_hidden_secret(&self, values: &[String]) -> bool {
+        if self.compact_secrets.is_empty() {
+            return false;
+        }
+        let mut texts = vec![values.concat()];
+        for v in values {
+            for once in text::decoded(v) {
+                texts.extend(text::decoded(&once));
+                texts.push(once);
+            }
+        }
+        texts.iter().any(|t| {
+            let mut t = compact(t);
+            t.truncate(MAX_COMPACT_TEXT); // ASCII only, so any index is a boundary
+            self.compact_secrets.iter().any(|(len, known)| {
+                (0..(t.len() + 1).saturating_sub(*len))
+                    .any(|i| known.contains(&fingerprint(&t[i..i + len])))
+            })
+        })
     }
 
     /// Signals for a call that can move data out of the session.
@@ -191,6 +316,7 @@ impl Taint {
             .iter()
             .flat_map(|v| args::find_secrets(v))
             .any(|s| self.secrets.contains(&fingerprint(&s)))
+            || self.carries_hidden_secret(&values)
         {
             out.push(TaintSignal::SecretOut);
         }
@@ -244,6 +370,15 @@ impl Taint {
             });
         }
         out
+    }
+}
+
+fn extend_to<T: Clone + Eq + Hash>(set: &mut HashSet<T>, new: &HashSet<T>, max: usize) {
+    for item in new {
+        if set.len() >= max {
+            break;
+        }
+        set.insert(item.clone());
     }
 }
 

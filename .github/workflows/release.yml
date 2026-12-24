@@ -1,0 +1,98 @@
+# Builds the downloads. A pushed tag vX.Y.Z publishes them; a pull request that touches
+# this file only builds and tests them.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64, exe: .exe }
+          # The older image keeps the program usable on older distributions.
+          - { os: ubuntu-22.04, name: linux-x64, exe: "" }
+          - { os: macos-latest, name: macos-arm64, exe: "" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" sdk/standalone/pyproject.toml
+      - name: Build sentinel (rules only, no ML model)
+        run: cargo build --release --locked -p sentinel-guard --no-default-features
+      - name: Build the wheel and source archive
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: build
+          args: --release --locked ${{ matrix.name == 'linux-x64' && '--sdist' || '' }} --manifest-path sdk/standalone/Cargo.toml --out out
+          manylinux: auto
+      - name: Test what will be published
+        run: |
+          python -m pip install "$(ls out/*.whl)[pdf]"
+          python -m unittest discover -s sdk/standalone/tests
+          python sdk/standalone/examples/preview.py
+          python -m unittest discover -s sdk/python/tests
+          target/release/sentinel --version
+      - name: Package
+        run: |
+          dir="sentinel-${{ matrix.name }}"
+          mkdir "$dir"
+          cp "target/release/sentinel${{ matrix.exe }}" README.md LICENSE SECURITY.md "$dir/"
+          python -c "import shutil,sys; shutil.make_archive('out/'+sys.argv[1], sys.argv[2], '.', sys.argv[1])" \
+            "$dir" ${{ matrix.name == 'windows-x64' && 'zip' || 'gztar' }}
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the provenance statement
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - run: cd out && sha256sum * | tee ../SHA256SUMS && mv ../SHA256SUMS .
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --prerelease
+          --title "Sentinel $GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md

@@ -10,6 +10,7 @@ mod proxy;
 mod replay;
 mod sandbox;
 mod sessions;
+mod shared;
 mod state;
 mod ui;
 
@@ -139,6 +140,9 @@ enum Command {
         /// Also run the (experimental) injection classifier.
         #[arg(long)]
         ml: bool,
+        /// One engine per server with shared taint history, as `sentinel run` deploys them.
+        #[arg(long)]
+        per_server: bool,
     },
     #[command(name = "__mock-server", hide = true)]
     MockServer,
@@ -161,6 +165,26 @@ fn configs(path: Option<PathBuf>, client: Option<String>) -> Vec<install::Client
     match path {
         Some(p) => vec![install::explicit(p, client)],
         None => install::discover(),
+    }
+}
+
+/// Changing what SENTINEL enforces needs a person at a terminal. Agents run commands
+/// through pipes, so this stops the easy case of an agent approving its own call. It is
+/// not a boundary against a program that already has free use of this user account.
+fn confirm(action: &str) -> Result<(), String> {
+    use std::io::{stderr, stdin, IsTerminal};
+    if !stdin().is_terminal() || !stderr().is_terminal() {
+        return Err(format!(
+            "to {action}, run this yourself in a terminal or use the console (`sentinel ui`)"
+        ));
+    }
+    eprint!("About to {action}. Type yes to continue: ");
+    let mut answer = String::new();
+    stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
+    if answer.trim() == "yes" {
+        Ok(())
+    } else {
+        Err("cancelled".into())
     }
 }
 
@@ -191,11 +215,17 @@ fn main() -> ExitCode {
             &name,
             Some(reason.unwrap_or_else(|| "quarantined by the user".into())),
         ),
-        Command::Release { name } => quarantine(&name, None),
+        Command::Release { name } => confirm(&format!("release `{name}` from quarantine"))
+            .and_then(|()| quarantine(&name, None)),
         Command::Install(a) => install::install(&configs(a.config, a.client), a.apply, true)
             .map(|()| ExitCode::SUCCESS),
-        Command::Uninstall(a) => install::install(&configs(a.config, a.client), a.apply, false)
-            .map(|()| ExitCode::SUCCESS),
+        Command::Uninstall(a) => if a.apply {
+            confirm("remove SENTINEL from your MCP clients")
+        } else {
+            Ok(())
+        }
+        .and_then(|()| install::install(&configs(a.config, a.client), a.apply, false))
+        .map(|()| ExitCode::SUCCESS),
         Command::Scan { config } => install::scan(&configs(config, None)).map(|high| {
             if high {
                 ExitCode::FAILURE
@@ -204,7 +234,7 @@ fn main() -> ExitCode {
             }
         }),
         Command::Pending => pending().map(|()| ExitCode::SUCCESS),
-        Command::Approve { id } => approve(&id),
+        Command::Approve { id } => confirm(&format!("approve {id}")).and_then(|()| approve(&id)),
         Command::LlmProxy {
             port,
             anthropic_upstream,
@@ -229,6 +259,7 @@ fn main() -> ExitCode {
             preset,
             mode,
             ml,
+            per_server,
         } => parse_enum(&preset)
             .and_then(|preset| Ok((preset, parse_enum(&mode)?)))
             .and_then(|(preset, mode)| {
@@ -240,6 +271,7 @@ fn main() -> ExitCode {
                         ..Default::default()
                     },
                     ml,
+                    per_server,
                 )
             })
             .map(|()| ExitCode::SUCCESS),
@@ -284,7 +316,7 @@ fn approve(id: &str) -> Result<ExitCode, String> {
     let store = FileStore::new(paths::state_file());
     match store.approve(id).map_err(|e| e.to_string())? {
         Some(Approved::Call { tool }) => {
-            println!("Approved this exact call to `{tool}`; ask the agent to retry it.");
+            println!("Approved one matching retry of `{tool}`.");
             Ok(ExitCode::SUCCESS)
         }
         Some(Approved::Pin { server_id, tool }) => {
@@ -354,6 +386,7 @@ fn policy_cmd(
     }
     policy.allow_hosts.retain(|h| !remove_host.contains(h));
     if changed {
+        confirm("change the policy")?;
         policy_file::save(&policy)?;
         println!("Saved. Running proxies pick up the change when their MCP client restarts them.");
     }

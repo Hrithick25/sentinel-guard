@@ -15,7 +15,8 @@ for approval.
         raise Blocked(v)
 
 Standard library only. The API listens on 127.0.0.1; the token is read from
-`$SENTINEL_HOME/api_token` (or passed in).
+`$SENTINEL_HOME/api_token` (or passed in). That token can only inspect. Approving calls,
+reading the log and changing policy need `admin_token`; never give it to an agent process.
 """
 from __future__ import annotations
 
@@ -83,7 +84,9 @@ class Verdict:
 
     @classmethod
     def from_json(cls, d: Dict[str, Any]) -> "Verdict":
-        return cls(decision=d.get("decision", "allow"),
+        if not isinstance(d, dict) or d.get("decision") not in ("allow", "flag", "hold", "deny"):
+            raise SentinelError("missing or invalid inspection decision")
+        return cls(decision=d["decision"],
                    findings=[Finding.from_json(f) for f in d.get("findings", [])],
                    approval_id=d.get("approval_id"), shadow_decision=d.get("shadow_decision"),
                    blocked_tools=list(d.get("blocked_tools", [])), call_id=d.get("call_id"))
@@ -118,7 +121,7 @@ class Client:
     """Talks to `sentinel ui` on 127.0.0.1."""
 
     def __init__(self, base_url: Optional[str] = None, token: Optional[str] = None, timeout: float = 5.0,
-                 home: Optional[Path] = None) -> None:
+                 home: Optional[Path] = None, admin_token: Optional[str] = None) -> None:
         home = Path(home) if home else data_dir()
         if base_url is None:
             port = DEFAULT_PORT
@@ -134,13 +137,14 @@ class Client:
                 raise SentinelError(f"no API token at {home / 'api_token'}: start `sentinel ui` first") from e
         self.base_url = base_url.rstrip("/")
         self._token = token
+        self._admin_token = admin_token
         self.timeout = timeout
 
     # ── transport ──────────────────────────────────────────────────────────
     def _request(self, method: str, path: str, body: Any = None) -> Any:
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(self.base_url + "/api/" + path, data=data, method=method)
-        req.add_header("Authorization", "Bearer " + self._token)
+        req.add_header("Authorization", "Bearer " + (self._admin_token or self._token))
         if data is not None:
             req.add_header("Content-Type", "application/json")
         try:

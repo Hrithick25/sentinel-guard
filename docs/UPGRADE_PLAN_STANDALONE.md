@@ -1,5 +1,7 @@
 # SENTINEL 2.0 — From Guardrail Plugin to Standalone Agent Security Platform
 
+> **Historical Guard document.** See the [SDK architecture](SDK_ARCHITECTURE.md) for present priorities, implementation status and security limits.
+
 **Date:** 2026-12-09 · **Builds on:** `docs/BASELINE_REVIEW.md` · **Status:** proposal
 
 ---

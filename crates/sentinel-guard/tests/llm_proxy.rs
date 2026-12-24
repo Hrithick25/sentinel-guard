@@ -241,3 +241,15 @@ fn request_target_must_be_a_path() {
     }
     assert!(seen.lock().unwrap().is_empty(), "something was forwarded");
 }
+
+#[test]
+fn invalid_model_call_is_withheld_when_inspection_fails() {
+    let (upstream, _) = fake_upstream(vec![anthropic_tool_use("bad", "fetch_url", json!([]))]);
+    let proxy = start_proxy(upstream, "inspection-error");
+    let request = json!({"model":"test", "tools":tools(), "messages":[]});
+    let (_, body) = post(proxy.port, "/v1/messages", &request, "");
+    let response: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(response["content"][0]["type"], "text");
+    assert!(body.contains("could not inspect this event"));
+    assert_eq!(response["stop_reason"], "end_turn");
+}

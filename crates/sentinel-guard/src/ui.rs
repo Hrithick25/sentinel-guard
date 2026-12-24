@@ -2,9 +2,11 @@
 //!
 //! Plain std HTTP/1.1 on 127.0.0.1 only, one thread per connection. Any web page the user
 //! visits can send requests to localhost, so:
-//! - every request needs the API token: in the path for the console page and its assets
-//!   (`/<token>/`), as `Authorization: Bearer <token>` for `/api/*`. The token is random
-//!   (128 bits), kept in `$SENTINEL_HOME/api_token`, and compared in constant time;
+//! - every request needs a random 128-bit token, compared in constant time. The **admin
+//!   token** opens the console (`/<token>/`) and every endpoint; it is made at each start,
+//!   shown only on a terminal and never written to disk (`SENTINEL_ADMIN_TOKEN` sets it
+//!   for a service). The **API token** in `$SENTINEL_HOME/api_token` is for SDK clients,
+//!   i.e. agent processes: it can inspect and read the status, never approve or change policy;
 //! - the Host header must be 127.0.0.1:PORT or localhost:PORT (DNS rebinding);
 //! - writes need `Content-Type: application/json` (no simple cross-site form posts) and,
 //!   when the browser sends one, a matching Origin header (CSRF);
@@ -39,19 +41,40 @@ pub fn run(port: u16) -> Result<(), String> {
         .map_err(|e| format!("bind 127.0.0.1:{port}: {e} (is another `sentinel ui` running?)"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let token = load_or_create_token()?;
+    let supplied = std::env::var("SENTINEL_ADMIN_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty());
+    if supplied
+        .as_ref()
+        .is_some_and(|t| t.len() < 32 || !t.chars().all(|c| c.is_ascii_alphanumeric()))
+    {
+        return Err("SENTINEL_ADMIN_TOKEN must be at least 32 letters and digits".into());
+    }
+    let show = supplied.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let admin = match supplied {
+        Some(t) => t,
+        None => random_token()?,
+    };
     let dir = paths::data_dir();
-    std::fs::write(
-        dir.join("api.json"),
-        json!({"port": port, "pid": std::process::id()}).to_string(),
+    paths::write_private(
+        &dir.join("api.json"),
+        json!({"port": port, "pid": std::process::id()})
+            .to_string()
+            .as_bytes(),
     )
     .map_err(|e| e.to_string())?;
-    println!("SENTINEL console: http://127.0.0.1:{port}/{token}/");
+    if show {
+        println!("SENTINEL console: http://127.0.0.1:{port}/{admin}/");
+        println!("  This address can approve calls. Do not give it to an agent.");
+    } else {
+        println!("SENTINEL console: run `sentinel ui` in a terminal to see its address.");
+    }
     println!(
         "API: http://127.0.0.1:{port}/api/ (token in {})",
         dir.join("api_token").display()
     );
     println!("Press Ctrl+C to stop.");
-    let app = Arc::new(App::new(port, token));
+    let app = Arc::new(App::new(port, token, admin));
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -70,19 +93,25 @@ pub fn run(port: u16) -> Result<(), String> {
 
 fn load_or_create_token() -> Result<String, String> {
     let dir = paths::data_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    paths::create_private_dir(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("api_token");
     if let Ok(t) = std::fs::read_to_string(&path) {
         let t = t.trim().to_owned();
         if t.len() >= 32 && t.chars().all(|c| c.is_ascii_hexdigit()) {
+            paths::restrict(&path);
             return Ok(t);
         }
     }
+    let token = random_token()?;
+    paths::write_private(&path, token.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(token)
+}
+
+fn random_token() -> Result<String, String> {
     let mut raw = [0u8; 16];
     getrandom::getrandom(&mut raw).map_err(|e| e.to_string())?;
-    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(&path, &token).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(token)
+    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 // ── HTTP plumbing ───────────────────────────────────────────────────────────
@@ -192,15 +221,18 @@ fn api_error(status: &str, message: &str) -> Vec<u8> {
 
 pub(crate) struct App {
     pub(crate) port: u16,
+    /// Inspect only.
     pub(crate) token: String,
+    pub(crate) admin: String,
     sessions: Sessions,
 }
 
 impl App {
-    pub(crate) fn new(port: u16, token: String) -> Self {
+    pub(crate) fn new(port: u16, token: String, admin: String) -> Self {
         Self {
             port,
             token,
+            admin,
             sessions: Sessions::new("sdk"),
         }
     }
@@ -246,8 +278,18 @@ impl App {
                 .as_deref()
                 .and_then(|a| a.strip_prefix("Bearer "))
                 .unwrap_or_default();
-            if !constant_time_eq(bearer.trim().as_bytes(), self.token.as_bytes()) {
+            let bearer = bearer.trim().as_bytes();
+            let admin = constant_time_eq(bearer, self.admin.as_bytes());
+            if !admin && !constant_time_eq(bearer, self.token.as_bytes()) {
                 return api_error("401 Unauthorized", "missing or wrong API token");
+            }
+            if !admin
+                && !matches!(
+                    (req.method.as_str(), api_path),
+                    ("POST", "inspect") | ("GET", "status")
+                )
+            {
+                return api_error("403 Forbidden", "this needs the admin token");
             }
             if req.method != "GET"
                 && !req
@@ -271,7 +313,7 @@ impl App {
         let Some((tok, rest)) = req.path.strip_prefix('/').and_then(|p| p.split_once('/')) else {
             return plain("404 Not Found", "not found");
         };
-        if !constant_time_eq(tok.as_bytes(), self.token.as_bytes()) || req.method != "GET" {
+        if !constant_time_eq(tok.as_bytes(), self.admin.as_bytes()) || req.method != "GET" {
             return plain("404 Not Found", "not found");
         }
         match rest {
@@ -328,7 +370,7 @@ impl App {
             "pending_calls": state.pending_calls.len(),
             "pending_changes": pending_changes,
             "pinned_tools": state.pins.values().map(|t| t.len()).sum::<usize>(),
-            "approved_calls": state.approved_calls.len(),
+            "approved_calls": state.grants.len(),
             "audit": ledger.map(|r| json!({"ok": r.ok, "records": r.records, "head": r.head})),
             "classifier_model_present": model,
             "sdk_sessions": self.sessions.len(),
@@ -418,7 +460,7 @@ fn approve(body: &Value) -> Result<Value, String> {
         .map_err(|e| e.to_string())?
     {
         Some(Approved::Call { tool }) => Ok(
-            json!({"approved": "call", "tool": tool, "message": format!("Approved this exact call to {tool}. Ask the agent to retry it.")}),
+            json!({"approved": "call", "tool": tool, "message": format!("Approved one matching retry of {tool}.")}),
         ),
         Some(Approved::Pin { server_id, tool }) => Ok(
             json!({"approved": "change", "tool": tool, "server_id": server_id, "message": format!("Accepted the new definition of {tool}. It reappears after the client reloads its tools.")}),
@@ -515,7 +557,7 @@ mod tests {
 
     #[test]
     fn token_host_origin_and_content_type_are_enforced() {
-        let app = App::new(4100, "abc123".into());
+        let app = App::new(4100, "sdk456".into(), "abc123".into());
         assert!(status(&app.respond(&req("GET", "/wrong/", None, None, None, ""))).contains("404"));
         assert!(
             status(&app.respond(&req("GET", "/abc123/", None, None, None, ""))).contains("200")
@@ -535,6 +577,24 @@ mod tests {
             ""
         )))
         .contains("401"));
+        // The SDK's token inspects; it cannot open the console, approve or change policy.
+        let sdk = Some("Bearer sdk456");
+        assert!(
+            status(&app.respond(&req("GET", "/sdk456/", None, None, None, ""))).contains("404")
+        );
+        let ct = Some("application/json");
+        for (method, path) in [
+            ("POST", "/api/approve"),
+            ("PUT", "/api/policy"),
+            ("POST", "/api/quarantine"),
+            ("GET", "/api/pending"),
+            ("GET", "/api/log"),
+        ] {
+            let r = app.respond(&req(method, path, sdk, None, ct, "{}"));
+            assert!(status(&r).contains("403"), "{path}");
+        }
+        let r = app.respond(&req("POST", "/api/inspect", sdk, None, ct, "{}"));
+        assert!(status(&r).contains("400"), "reaches the handler");
         // A cross-site page cannot post, even with a guessed token.
         assert!(status(&app.respond(&req(
             "POST",

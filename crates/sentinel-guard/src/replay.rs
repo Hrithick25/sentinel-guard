@@ -7,14 +7,19 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use sentinel_engine::{Decision, Engine, MemoryStore, Policy};
+use sentinel_engine::{Decision, Engine, MemoryStore, Policy, TaintDelta};
 use sentinel_proto::{
     normalize, Correlator, Direction, JsonRpcMessage, LaunchSpec, NormalizeContext, ServerRef,
     SessionRef, Transport, DEFAULT_MAX_MESSAGE_BYTES,
 };
 use serde_json::{json, Value};
 
-pub fn run(inputs: &[PathBuf], policy: &Policy, use_ml: bool) -> Result<(), String> {
+pub fn run(
+    inputs: &[PathBuf],
+    policy: &Policy,
+    use_ml: bool,
+    per_server: bool,
+) -> Result<(), String> {
     let files = expand(inputs)?;
     let classifier = crate::ml::load(use_ml, true);
     eprintln!(
@@ -39,7 +44,7 @@ pub fn run(inputs: &[PathBuf], policy: &Policy, use_ml: bool) -> Result<(), Stri
             }
             let case: Value = serde_json::from_str(&line)
                 .map_err(|e| format!("{}:{}: {e}", file.display(), lineno + 1))?;
-            let result = replay_case(&case, policy, &classifier, &mut latencies_us)?;
+            let result = replay_case(&case, policy, &classifier, per_server, &mut latencies_us)?;
             writeln!(out, "{result}").map_err(|e| e.to_string())?;
             cases += 1;
         }
@@ -117,6 +122,7 @@ fn replay_case(
     case: &Value,
     policy: &Policy,
     classifier: &Option<crate::ml::Shared>,
+    per_server: bool,
     latencies_us: &mut Vec<f64>,
 ) -> Result<Value, String> {
     let id = case.get("id").and_then(Value::as_str).unwrap_or("?");
@@ -138,8 +144,10 @@ fn replay_case(
         })
         .unwrap_or_default();
 
-    let mut engine = Engine::with_policy(MemoryStore::default(), policy.clone());
-    crate::ml::attach(&mut engine, classifier);
+    // As deployed, each server has its own wrapper process and engine, and only the
+    // taint history is shared (see shared.rs). Otherwise one engine sees every server.
+    let mut engines: HashMap<String, Engine<MemoryStore>> = HashMap::new();
+    let mut history: Vec<TaintDelta> = Vec::new();
     let mut steps = Vec::new();
     let mut correlators: HashMap<String, Correlator> = HashMap::new();
     let mut decision = Decision::Allow;
@@ -199,7 +207,20 @@ fn replay_case(
                 raw_len: raw.len(),
             },
         );
+        let key = if per_server { server_name } else { "" };
+        let engine = engines.entry(key.to_owned()).or_insert_with(|| {
+            let mut e = Engine::with_policy(MemoryStore::default(), policy.clone());
+            crate::ml::attach(&mut e, classifier);
+            e.taint.changes = Some(Vec::new());
+            e
+        });
+        if per_server {
+            history.iter().for_each(|d| engine.taint.apply(d));
+        }
         let verdict = engine.inspect(&event);
+        if let Some(changes) = &mut engine.taint.changes {
+            history.append(changes);
+        }
         let us = t0.elapsed().as_secs_f64() * 1e6;
         latencies_us.push(us);
         max_us = max_us.max(us);

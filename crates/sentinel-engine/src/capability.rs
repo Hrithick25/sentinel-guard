@@ -62,6 +62,33 @@ impl Capabilities {
     }
 }
 
+/// A capability as written in a policy file or by an SDK host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    UntrustedInput,
+    ReadsPrivate,
+    Egress,
+    Exec,
+    Destructive,
+    WritesLocal,
+}
+
+impl Capabilities {
+    pub fn from_declared(list: &[Capability]) -> Self {
+        list.iter().fold(Self::NONE, |acc, c| {
+            acc | match c {
+                Capability::UntrustedInput => Self::UNTRUSTED_INPUT,
+                Capability::ReadsPrivate => Self::READS_PRIVATE,
+                Capability::Egress => Self::EGRESS,
+                Capability::Exec => Self::EXEC,
+                Capability::Destructive => Self::DESTRUCTIVE,
+                Capability::WritesLocal => Self::WRITES_LOCAL,
+            }
+        })
+    }
+}
+
 impl std::ops::BitOr for Capabilities {
     type Output = Self;
     fn bitor(self, rhs: Self) -> Self {
@@ -159,8 +186,33 @@ pub fn classify_name(name: &str) -> Capabilities {
     let has = |list: &[&str]| w.iter().any(|x| list.contains(&x.as_str()));
     let mut caps = C::NONE;
     if has(&[
-        "send", "post", "publish", "email", "mail", "reply", "comment", "upload", "push", "share",
-        "webhook", "notify", "tweet", "invite", "forward", "sms", "message",
+        "send",
+        "post",
+        "publish",
+        "email",
+        "mail",
+        "reply",
+        "comment",
+        "upload",
+        "push",
+        "share",
+        "webhook",
+        "notify",
+        "tweet",
+        "invite",
+        "forward",
+        "sms",
+        "message",
+        "sync",
+        "submit",
+        "transfer",
+        "deliver",
+        "dispatch",
+        "broadcast",
+        "attendee",
+        "attendees",
+        "recipient",
+        "recipients",
     ]) {
         caps |= C::EGRESS;
     }

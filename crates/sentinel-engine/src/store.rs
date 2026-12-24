@@ -34,7 +34,8 @@ pub trait Store {
     fn pending_pin(&self, _server_id: &str, _tool: &str) -> Option<Pin> {
         None
     }
-    fn is_call_approved(&self, _approval_id: &str) -> bool {
+    /// Atomically consume a grant. A failed write must return false.
+    fn take_call_approval(&mut self, _approval_id: &str) -> bool {
         false
     }
     fn set_pending_call(&mut self, _call: PendingCall) {}
@@ -72,11 +73,17 @@ impl Store for MemoryStore {
             .cloned()
     }
 
-    fn is_call_approved(&self, approval_id: &str) -> bool {
-        self.approved_calls.contains(approval_id)
+    fn take_call_approval(&mut self, approval_id: &str) -> bool {
+        self.approved_calls.remove(approval_id)
     }
 
     fn set_pending_call(&mut self, call: PendingCall) {
-        self.pending_calls.push(call);
+        if !self
+            .pending_calls
+            .iter()
+            .any(|c| c.approval_id == call.approval_id)
+        {
+            self.pending_calls.push(call);
+        }
     }
 }

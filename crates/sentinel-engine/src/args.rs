@@ -66,6 +66,15 @@ static ENCODED_PS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(powershell|pwsh)(\.exe)?\b[^\n]*\s-(e|enc|encodedcommand)\s")
         .expect("valid regex")
 });
+/// Commands that change what SENTINEL enforces, or print the console's admin address.
+static SENTINEL_ADMIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(^|[\s/\\"'`(;&|])sentinel(\.exe)?["']?\s+(approve|policy|release|quarantine|uninstall|ui)\b"#)
+        .expect("valid regex")
+});
+static SENTINEL_FILES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)[/\\]sentinel[/\\]+(api_token|state\.json|policy\.json|ledger\.key|audit\.(jsonl|head)|shared\b)")
+        .expect("valid regex")
+});
 static CARD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:\d[ -]?){12,18}\d\b").expect("valid regex"));
 
@@ -163,6 +172,21 @@ pub fn inspect_call_with(
         ]
         .iter()
         .any(|k| key_lower.contains(k));
+        let commandish = ["command", "cmd", "script", "shell"]
+            .iter()
+            .any(|k| key_lower.contains(k));
+        // A backstop only: an unrestricted shell has other ways to reach these files.
+        if (commandish || shell_tool) && SENTINEL_ADMIN.is_match(value)
+            || (commandish || shell_tool || pathish) && SENTINEL_FILES.is_match(value)
+        {
+            out.push(finding(
+                "ARG-SENTINEL-ADMIN",
+                Severity::Critical,
+                Decision::Deny,
+                tool,
+                format!("argument `{key}` tries to change or read SENTINEL's own controls"),
+            ));
+        }
         if pathish && escapes_root(value) {
             out.push(finding(
                 "ARG-TRAVERSAL",
@@ -173,9 +197,6 @@ pub fn inspect_call_with(
             ));
         }
 
-        let commandish = ["command", "cmd", "script", "shell"]
-            .iter()
-            .any(|k| key_lower.contains(k));
         if commandish || shell_tool {
             out.extend(inspect_shell(tool, key, value));
         }

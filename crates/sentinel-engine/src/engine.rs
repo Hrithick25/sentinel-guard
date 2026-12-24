@@ -59,6 +59,8 @@ pub struct Engine<S: Store> {
     quarantined: HashSet<(String, String)>,
     /// Capability labels of listed tools.
     capabilities: HashMap<(String, String), Capabilities>,
+    /// Labels stated by the host for its own tools; they replace the guess.
+    declared: HashMap<(String, String), Capabilities>,
     /// In-flight calls: (server_id, request id) → tool name, to label their results.
     in_flight: HashMap<(String, String), String>,
     pub taint: Taint,
@@ -85,6 +87,7 @@ impl<S: Store> Engine<S> {
             registry: ToolRegistry::default(),
             quarantined: HashSet::new(),
             capabilities: HashMap::new(),
+            declared: HashMap::new(),
             in_flight: HashMap::new(),
             taint: Taint::default(),
             trajectory: Trajectory::default(),
@@ -120,11 +123,21 @@ impl<S: Store> Engine<S> {
         &mut self.store
     }
 
-    /// Capability labels for a tool on a server (listed definition, else its name).
+    /// State what a tool can do. For trusted host code only, never from a server's own list.
+    pub fn declare(&mut self, server: &str, tool: &str, caps: Capabilities) {
+        self.declared
+            .insert((server.to_owned(), tool.to_owned()), caps);
+    }
+
+    /// Capability labels for a tool: declared by the host or policy, else guessed from the
+    /// listed definition, else from its name.
     pub fn capabilities_of(&self, server: &str, tool: &str) -> Capabilities {
-        self.capabilities
-            .get(&(server.to_owned(), tool.to_owned()))
+        let key = (server.to_owned(), tool.to_owned());
+        self.declared
+            .get(&key)
             .copied()
+            .or_else(|| self.policy.declared_capabilities(tool))
+            .or_else(|| self.capabilities.get(&key).copied())
             .unwrap_or_else(|| capability::classify_name(tool))
     }
 
@@ -150,7 +163,13 @@ impl<S: Store> Engine<S> {
                     self.in_flight
                         .insert((server.to_owned(), id_key(id)), name.clone());
                 }
-                return self.inspect_call(server, name, arguments, ev.observed_at_ms);
+                return self.inspect_call(
+                    &ev.session.session_id,
+                    server,
+                    name,
+                    arguments,
+                    ev.observed_at_ms,
+                );
             }
             (
                 Operation::ToolResult {
@@ -396,6 +415,7 @@ impl<S: Store> Engine<S> {
 
     fn inspect_call(
         &mut self,
+        session: &str,
         server: &str,
         name: &str,
         arguments: &Value,
@@ -427,6 +447,23 @@ impl<S: Store> Engine<S> {
             self.policy.adjust(&mut verdict);
             self.policy.shadow(&mut verdict);
             return verdict;
+        }
+
+        if self.policy.require_registered
+            && !self
+                .capabilities
+                .contains_key(&(server.to_owned(), name.to_owned()))
+        {
+            verdict.push(
+                Finding::new(
+                    "TOOL-UNREGISTERED",
+                    Severity::High,
+                    Decision::Deny,
+                    Surface::Argument,
+                    "call to a tool that was never registered in this session",
+                )
+                .with_tool(name),
+            );
         }
 
         let policy = &self.policy;
@@ -469,9 +506,9 @@ impl<S: Store> Engine<S> {
         }
         self.policy.adjust(&mut verdict);
 
-        if verdict.decision == Decision::Hold {
-            let id = approval_id(server, name, arguments);
-            if self.store.is_call_approved(&id) {
+        if verdict.decision == Decision::Hold && self.policy.mode == crate::policy::Mode::Enforce {
+            let id = approval_id(session, server, name, arguments);
+            if self.store.take_call_approval(&id) {
                 for f in verdict
                     .findings
                     .iter_mut()
@@ -495,7 +532,7 @@ impl<S: Store> Engine<S> {
                     )
                     .with_tool(name),
                 );
-            } else if self.policy.mode == crate::policy::Mode::Enforce {
+            } else {
                 self.store.set_pending_call(PendingCall {
                     approval_id: id.clone(),
                     server_id: server.to_owned(),
@@ -576,9 +613,12 @@ pub fn normalize_definition(value: &Value) -> Value {
     }
 }
 
-/// Stable id for "this exact call": server, tool and canonical arguments.
-pub fn approval_id(server: &str, tool: &str, arguments: &Value) -> String {
-    let material = format!("{server}\u{0}{tool}\u{0}{}", canonical_json(arguments));
+/// Stable id for "this exact call in this session": server, tool and canonical arguments.
+pub fn approval_id(session: &str, server: &str, tool: &str, arguments: &Value) -> String {
+    let material = format!(
+        "{session}\u{0}{server}\u{0}{tool}\u{0}{}",
+        canonical_json(arguments)
+    );
     sha256_hex(material.as_bytes())[..16].to_owned()
 }
 
@@ -654,9 +694,7 @@ fn block_texts(blocks: &[ContentBlock]) -> Vec<String> {
     for text in blocks.iter().filter_map(|b| b.text.as_deref()) {
         out.push(text.to_owned());
         let trimmed = text.trim_start();
-        if (trimmed.starts_with('{') || trimmed.starts_with('['))
-            && text.len() <= text::MAX_SCAN_BYTES
-        {
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
             if let Ok(value) = serde_json::from_str::<Value>(text) {
                 collect_strings(&value, &mut out);
             }
